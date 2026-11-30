@@ -11,7 +11,7 @@ import { defaultWorkerHome, desktopHome, inside, readConfig, threadId } from '..
 const root = fileURLToPath(new URL('../', import.meta.url));
 if (process.argv.includes('--help')) {
   console.log(
-    'node scripts/setup.ts [--project AGY项目目录] [--workdir 研究目录] [--resume-thread UUID或对话链接 | --new-thread] [--install-dir 外部配置目录] [--codex 可执行文件]\n旧版隔离安装：node scripts/setup.ts 安装目录 [可执行文件]',
+    'node scripts/setup.ts [--project AGY项目目录] [--workdir 研究目录] [--resume-thread UUID或对话链接 | --new-thread] [--allow-write] [--allow-gpu] [--install-dir 外部配置目录] [--codex 可执行文件]\n旧版隔离安装：node scripts/setup.ts 安装目录 [可执行文件] [--allow-write] [--allow-gpu]',
   );
   process.exit(0);
 }
@@ -22,12 +22,14 @@ const { values, positionals } = parseArgs({
     workdir: { type: 'string' },
     'resume-thread': { type: 'string' },
     'new-thread': { type: 'boolean' },
+    'allow-write': { type: 'boolean' },
+    'allow-gpu': { type: 'boolean' },
     'install-dir': { type: 'string' },
     codex: { type: 'string' },
   },
 });
 const legacy = positionals.length > 0;
-if ((legacy && Object.keys(values).length) || positionals.length > 2 ||
+if ((legacy && Object.keys(values).some((key) => !['allow-write', 'allow-gpu'].includes(key))) || positionals.length > 2 ||
     (values['resume-thread'] !== undefined && values['new-thread'])) throw Error('安装参数冲突，见 --help');
 const digest = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 24);
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
@@ -56,6 +58,8 @@ const main = path.join(root, 'src', 'main.ts');
 let previousConfig;
 if (!legacy && previous) {
   const previousFile = previous.args?.[1];
+  if (typeof previousFile === 'string' && /(?:^|[\\/])\.swarm[\\/]bridge\.json$/i.test(previousFile))
+    throw Error('检测到旧 .swarm/bridge.json 注册项，已保留。沿用旧状态可对原 .swarm 目录运行 setup.ts 并传权限开关。迁移到项目注册时，先完成任务、停用旧服务并备份注册文件，仅移除旧 hybrid-research 条目后再运行项目安装。');
   if (previous.command !== process.execPath || previous.args?.[0] !== main || previous.args.length !== 2 ||
       typeof previousFile !== 'string' || !inside(base, previousFile))
     throw Error('已有不同来源的 hybrid-research 注册项，已保留');
@@ -76,7 +80,9 @@ mkdirSync(dir, { recursive: true, mode: 0o700 });
 const roots = legacy ? ['worker-a', 'worker-b', 'worker-c'].map((n) => path.join(dir, 'research', n)) : [workdir];
 const writeNew = (file: string, obj: unknown) =>
   writeFileSync(file, JSON.stringify(obj, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-if (!existsSync(cfg)) {
+const savedConfig = existsSync(cfg) ? readJson(cfg) : undefined;
+let candidate = savedConfig;
+if (!candidate) {
   let bin = positionals[1] ?? values.codex ?? previousConfig?.codex;
   if (!bin && process.platform === 'win32') {
     try {
@@ -91,21 +97,27 @@ if (!existsSync(cfg)) {
     } catch {}
   }
   if (legacy) for (const r of roots) mkdirSync(r, { recursive: true, mode: 0o700 });
-  writeNew(cfg, {
+  candidate = {
     codex: bin ?? 'codex',
     codexHome: resumeThread ? desktopHome() : defaultWorkerHome(),
     ...(!legacy ? { projectDir: project, resumeThread } : {}),
     stateDir: path.join(dir, 'state'),
     roots,
     allowWrite: false,
+    allowGpu: false,
     maxConcurrent: resumeThread ? 1 : 2,
     maxQueue: 8,
     allowGoals: false,
-  });
+  };
 }
-if (!legacy) {
-  const profile = readConfig(cfg);
-  if (profile.projectDir !== project || profile.roots[0] !== workdir || profile.resumeThread !== resumeThread)
+candidate = {
+  ...candidate,
+  ...(values['allow-write'] ? { allowWrite: true } : {}),
+  ...(values['allow-gpu'] ? { allowGpu: true } : {}),
+};
+function validateProfile(file: string) {
+  const profile = readConfig(file);
+  if (!legacy && (profile.projectDir !== project || profile.roots[0] !== workdir || profile.resumeThread !== resumeThread))
     throw Error('现有配置与所选项目、研究目录或 Thread ID 不匹配');
 }
 const entry = {
@@ -126,8 +138,12 @@ if (!existsSync(target)) writeFileSync(target, bundled, { flag: 'wx', mode: 0o60
 else {
   const current = readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
   if (current !== bundled.toString().replace(/\r\n/g, '\n')) {
-    // 只自动升级与 0.1.0 分发内容完全一致的 Skill。
-    if (createHash('sha256').update(current).digest('hex') !== 'd20b3019ff307a0e4e53c377c851da9f3ef0ee01ade0592782bc97cc7b64b3a6')
+    // 只升级与已发布版本完全一致的 Skill。
+    const bundledVersions = [
+      'd20b3019ff307a0e4e53c377c851da9f3ef0ee01ade0592782bc97cc7b64b3a6',
+      '45db47dba16e3bd6ef5e50afe44d457f2ffcceb1816e7ee8c6feb1383d0f8983',
+    ];
+    if (!bundledVersions.includes(createHash('sha256').update(current).digest('hex')))
       throw Error('项目已有自定义 Skill，已保留；请手动合并');
     const temporary = target + '.' + randomUUID() + '.tmp';
     try {
@@ -138,6 +154,21 @@ else {
 }
 if (legacy && previous && !isDeepStrictEqual(previous, entry.mcpServers['hybrid-research']))
   throw Error('已有不同 MCP 配置，请另选安装目录');
+if (!isDeepStrictEqual(candidate, savedConfig)) {
+  const temporary = cfg + '.' + randomUUID() + '.tmp';
+  try {
+    writeNew(temporary, candidate);
+    validateProfile(temporary);
+    if (savedConfig) {
+      if (!isDeepStrictEqual(readJson(cfg), savedConfig)) throw Error('桥接配置已变更，请重新运行安装');
+      renameSync(temporary, cfg);
+    } else {
+      writeNew(cfg, candidate);
+    }
+  } finally { rmSync(temporary, { force: true }); }
+} else {
+  validateProfile(cfg);
+}
 const desired = { ...previous, ...entry.mcpServers['hybrid-research'] };
 if (!isDeepStrictEqual(previous, desired)) {
   const merged = { ...registry, mcpServers: { ...registry.mcpServers, 'hybrid-research': desired } };

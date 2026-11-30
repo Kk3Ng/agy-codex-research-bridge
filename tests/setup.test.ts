@@ -27,6 +27,7 @@ it('默认使用 AGY 项目；自定义目录和原 Thread 可独立切换，切
     writeFileSync(registry, JSON.stringify({ mcpServers: { other: { command: 'other' } } }));
     run();
     const original = get();
+    expect(original).toMatchObject({ allowWrite: false, allowGpu: false });
     expect(original.roots).toEqual([project]);
     expect(original.resumeThread).toBeUndefined();
     expect(existsSync(path.join(project, 'worker-a'))).toBe(false);
@@ -44,5 +45,33 @@ it('默认使用 AGY 项目；自定义目录和原 Thread 可独立切换，切
     expect(get().resumeThread).toBeUndefined();
     run('--workdir', project);
     expect(get()).toEqual(original);
+    run('--allow-write');
+    expect(get()).toMatchObject({ stateDir: original.stateDir, allowWrite: true, allowGpu: false });
+    run('--allow-gpu');
+    run();
+    expect(get()).toEqual({ ...original, allowWrite: true, allowGpu: true });
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+});
+
+it('旧 .swarm 安装支持权限参数，遇到旧注册项时给出迁移提示并保留原文件', () => {
+  const temp = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'agy-legacy-')));
+  const setup = path.resolve(import.meta.dirname, '../scripts/setup.ts');
+  const legacy = path.join(temp, '.swarm');
+  const run = (...args: string[]) => execFileSync(process.execPath, [setup, ...args], { cwd: temp, stdio: 'pipe' });
+  try {
+    run(legacy, '--allow-write');
+    const file = path.join(legacy, 'bridge.json');
+    const cfg = readConfig(file);
+    expect(cfg).toMatchObject({ allowWrite: true, allowGpu: false });
+    run(legacy, '--allow-gpu');
+    expect(readConfig(file)).toEqual({ ...cfg, allowGpu: true });
+    const project = path.join(temp, 'project');
+    mkdirSync(path.join(project, '.agents'), { recursive: true });
+    const registration = path.join(project, '.agents', 'mcp_config.json');
+    const old = readFileSync(path.join(legacy, 'mcp-entry.json'), 'utf8');
+    writeFileSync(registration, old);
+    expect(() => run('--project', project, '--install-dir', path.join(temp, 'control'), '--allow-write'))
+      .toThrow('检测到旧 .swarm/bridge.json');
+    expect(readFileSync(registration, 'utf8')).toBe(old);
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });

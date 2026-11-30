@@ -34,7 +34,9 @@ class Fake extends AppClient {
           rateLimits: { primary: { usedPercent: this.exhausted ? 100 : 10 } },
         };
       case 'model/list':
-        return { data: [{ model: 'fixture', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] };
+        return { data: ['fixture', 'alternate'].map((model) => ({
+          model, supportedReasoningEfforts: ['high', 'xhigh'].map((reasoningEffort) => ({ reasoningEffort })),
+        })) };
       case 'thread/start':
       case 'thread/resume': {
         const id = p.threadId ?? randomUUID();
@@ -109,6 +111,7 @@ beforeEach(() => {
     roots: ['a', 'b', 'c'].map((s) => path.join(dir, s)),
     stateDir: path.join(dir, 'state'),
     allowWrite: true,
+    allowGpu: false,
     maxConcurrent: 2,
     maxQueue: 4,
     allowGoals: true,
@@ -161,10 +164,12 @@ describe('调度及原生会话', () => {
     app.history.get(target)![0].status = 'completed';
     expect((await create()).thread).toBe(target);
     await expect(b.create('other', cfg.roots[0], 'fixture', 'high', 'read-only')).rejects.toThrow('已绑定');
+    await expect(b.configure('a', { effort: 'xhigh' })).resolves.toMatchObject({ thread: target, effort: 'xhigh' });
     await b.stop();
     b = new Bridge(cfg, app, proto);
     const result = await running(submit().id);
     expect(result.thread).toBe(target);
+    expect(app.calls.find((c) => c.name === 'turn/start')?.p.effort).toBe('xhigh');
     expect(app.history.get(target)!.map((t) => t.id)).toEqual(['original', result.turn]);
     expect(app.calls.filter((c) => c.name === 'thread/resume').every((c) => c.p.threadId === target)).toBe(true);
     expect(app.calls.some((c) => ['thread/start', 'thread/name/set'].includes(c.name))).toBe(false);
@@ -182,6 +187,61 @@ describe('调度及原生会话', () => {
     const client = new AppClient('unused', cfg.codexHome, cfg.resumeThread);
     expect(() => client.request('thread/start', {})).toThrow('旧对话模式');
     expect(() => client.request('thread/resume', { threadId: randomUUID() })).toThrow('旧对话模式');
+  });
+  it('完成后在原线程切换模型、强度和读写模式，关闭期间也可以更新配置', async () => {
+    const w = await create();
+    const first = await running(submit().id);
+    await expect(b.configure('a', { effort: 'xhigh' })).rejects.toThrow('待处理任务');
+    app.end(w.thread, first.turn!, 'done');
+    const desired = { model: 'alternate', effort: 'xhigh', mode: 'workspace-write' };
+    const mark = app.calls.length;
+    expect(await b.configure('a', desired)).toMatchObject({ thread: w.thread, ...desired });
+    expect(app.calls.slice(mark).filter((c) => c.name.startsWith('thread/')).map((c) => c.name))
+      .toEqual(['thread/unsubscribe', 'thread/resume']);
+    const next = await running(submit('a', 'round2').id);
+    expect(app.calls.filter((c) => c.name === 'turn/start').at(-1)?.p).toMatchObject({
+      threadId: w.thread, model: 'alternate', effort: 'xhigh', sandboxPolicy: { type: 'workspaceWrite' },
+    });
+    app.end(w.thread, next.turn!, 'done');
+    await b.worker('close', 'a');
+    expect(await b.configure('a', { mode: 'read-only' })).toMatchObject({ closed: 1, thread: w.thread });
+    await b.stop();
+    b = new Bridge(cfg, app, proto);
+    expect(await b.worker('resume', 'a')).toMatchObject({ closed: 0, thread: w.thread, ...desired, mode: 'read-only' });
+    expect(app.settings.get(w.thread)?.sandbox.type).toBe('readOnly');
+    expect(app.calls.filter((c) => c.name === 'thread/start')).toHaveLength(1);
+  });
+  it('改配核对项目授权、目录冲突和原生返回，失败后仍使用之前的设置', async () => {
+    const w = await create();
+    cfg.allowWrite = false;
+    await expect(b.configure('a', { mode: 'workspace-write' })).rejects.toThrow('授权');
+    cfg.allowWrite = true;
+    await b.create('neighbor', w.cwd, w.model, w.effort, 'read-only');
+    await expect(b.configure('a', { mode: 'workspace-write' })).rejects.toThrow('重叠');
+    await expect(b.configure('a', { effort: 'unsupported' })).rejects.toThrow('不可用');
+    app.effortMismatch = true;
+    await expect(b.configure('a', { effort: 'xhigh' })).rejects.toThrow('回读');
+    expect(b.store.worker('a')).toEqual(w);
+    app.effortMismatch = false;
+    await running(submit().id);
+    expect(app.calls.filter((c) => c.name === 'turn/start').at(-1)?.p).toMatchObject({
+      threadId: w.thread, model: w.model, effort: w.effort, sandboxPolicy: { type: 'readOnly' },
+    });
+  });
+  it('改配尚未完成时提交不会拿到旧参数', async () => {
+    await create();
+    const gate = Promise.withResolvers<Wire>();
+    const entered = Promise.withResolvers<void>();
+    vi.spyOn(app, 'call').mockImplementationOnce(async () => { entered.resolve(); return gate.promise; });
+    const change = b.configure('a', { effort: 'xhigh' });
+    await entered.promise;
+    try {
+      expect(() => submit()).toThrow('正在改配');
+    } finally {
+      gate.resolve({ account: { type: 'chatgpt' } });
+      await change;
+    }
+    expect(b.store.tasks()).toHaveLength(0);
   });
   it('派发前网络中断仅重做预检，单个任务只发送一次', async () => {
     await create();
@@ -212,6 +272,19 @@ describe('调度及原生会话', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+  it('GPU 默认屏蔽，显式授权后保留宿主的设备范围和空掩码', () => {
+    vi.stubEnv('CUDA_VISIBLE_DEVICES', '2');
+    vi.stubEnv('HIP_VISIBLE_DEVICES', '');
+    vi.stubEnv('ROCR_VISIBLE_DEVICES', '0');
+    try {
+      expect(childEnv()).toMatchObject({ CUDA_VISIBLE_DEVICES: '-1', HIP_VISIBLE_DEVICES: '-1' });
+      expect(childEnv(cfg.codexHome, undefined, true)).toMatchObject({
+        CUDA_VISIBLE_DEVICES: '2', HIP_VISIBLE_DEVICES: '', ROCR_VISIBLE_DEVICES: '0',
+      });
+      vi.stubEnv('CUDA_VISIBLE_DEVICES', undefined);
+      expect(childEnv(cfg.codexHome, undefined, true).CUDA_VISIBLE_DEVICES).toBeUndefined();
+    } finally { vi.unstubAllEnvs(); }
   });
   it('旧调度库不会在新历史目录中重发任务或更换 Thread ID', async () => {
     const a = await create();
@@ -433,6 +506,8 @@ describe('调度及原生会话', () => {
       });
       expect(created.isError).toBeFalsy();
       expect(JSON.parse((created.content as { text: string }[])[0].text).cwd).toBe(cfg.roots[0]);
+      expect((await call('codex_worker', { action: 'configure', worker: 'a', effort: 'xhigh' })).isError).toBeFalsy();
+      expect((await call('codex_worker', { action: 'get', worker: 'a', effort: 'high' })).isError).toBe(true);
       app.early = true;
       const submitted = await call('codex_submit', {
         assignments: [{ worker: 'a', key: '1', prompt: 'research' }],

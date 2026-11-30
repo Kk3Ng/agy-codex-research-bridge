@@ -18,7 +18,7 @@ export class RpcError extends Error {
     this.code = code;
   }
 }
-export function childEnv(codexHome = defaultWorkerHome(), resumeThread?: string) {
+export function childEnv(codexHome = defaultWorkerHome(), resumeThread?: string, allowGpu = false) {
   // 与独立 MCP 宿主一致。桌面进程的临时会话、包身份和模型密钥不属于新进程。
   const env = getDefaultEnvironment();
   for (const key of [
@@ -36,6 +36,11 @@ export function childEnv(codexHome = defaultWorkerHome(), resumeThread?: string)
     'HTTPS_PROXY',
     'NO_PROXY',
     'SSL_CERT_FILE',
+    'CUDA_VISIBLE_DEVICES',
+    'HIP_VISIBLE_DEVICES',
+    'ROCR_VISIBLE_DEVICES',
+    'GPU_DEVICE_ORDINAL',
+    'NVIDIA_VISIBLE_DEVICES',
   ]) {
     const value = process.env[key];
     if (value !== undefined && !value.startsWith('()')) env[key] = value;
@@ -44,8 +49,10 @@ export function childEnv(codexHome = defaultWorkerHome(), resumeThread?: string)
   env.CODEX_HOME = codexHome;
   if (!resumeThread) env.CODEX_SQLITE_HOME = codexHome;
   else if (process.env.CODEX_SQLITE_HOME) env.CODEX_SQLITE_HOME = process.env.CODEX_SQLITE_HOME;
-  env.CUDA_VISIBLE_DEVICES = '-1';
-  env.HIP_VISIBLE_DEVICES = '-1';
+  if (!allowGpu) {
+    env.CUDA_VISIBLE_DEVICES = '-1';
+    env.HIP_VISIBLE_DEVICES = '-1';
+  }
   return env;
 }
 export async function inspectProtocol(bin: string, codexHome = defaultWorkerHome(), resumeThread?: string) {
@@ -70,6 +77,7 @@ export class AppClient extends EventEmitter {
   binary: string;
   readonly codexHome: string;
   readonly resumeThread?: string;
+  readonly allowGpu: boolean;
   child?: ChildProcessWithoutNullStreams;
   ready?: Promise<Wire>;
   private serial = 0;
@@ -80,11 +88,12 @@ export class AppClient extends EventEmitter {
   private closing = false;
   private exited?: Promise<void>;
   approval?: (method: string, params: Wire) => Promise<'accept' | 'decline'>;
-  constructor(binary: string, codexHome = defaultWorkerHome(), resumeThread?: string) {
+  constructor(binary: string, codexHome = defaultWorkerHome(), resumeThread?: string, allowGpu = false) {
     super();
     this.binary = binary;
     this.codexHome = codexHome;
     this.resumeThread = resumeThread;
+    this.allowGpu = allowGpu;
   }
   connect() {
     if (this.closing) throw Error('服务正在关闭');
@@ -106,7 +115,7 @@ export class AppClient extends EventEmitter {
           ? ['-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false']
           : ['-c', 'sqlite_home=' + JSON.stringify(home)]),
       ],
-      { stdio: 'pipe', windowsHide: true, env: childEnv(home, this.resumeThread) },
+      { stdio: 'pipe', windowsHide: true, env: childEnv(home, this.resumeThread, this.allowGpu) },
     );
     this.child = child;
     let diagnostic = '';

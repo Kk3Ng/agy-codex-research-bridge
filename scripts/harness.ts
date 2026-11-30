@@ -12,7 +12,7 @@ if (!file || !model || !effort)
   );
 const cfg = readConfig(path.resolve(file));
 if (cfg.resumeThread) throw Error('验收脚本请使用独立测试配置');
-const app = new AppClient(cfg.codex, cfg.codexHome),
+const app = new AppClient(cfg.codex, cfg.codexHome, undefined, cfg.allowGpu),
   proto = await inspectProtocol(cfg.codex, cfg.codexHome);
 const b = new Bridge(cfg, app, proto);
 const emit = (event: string, data: unknown) => console.log(JSON.stringify({ event, data }));

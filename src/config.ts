@@ -16,6 +16,7 @@ const settings = z
     stateDir: absolute,
     roots: z.array(absolute).min(1),
     allowWrite: z.boolean().default(false),
+    allowGpu: z.boolean().default(false),
     maxConcurrent: z.number().int().min(1).max(32).default(2),
     maxQueue: z.number().int().min(0).max(1000).default(8),
     maxTasks: z.number().int().positive().optional(),

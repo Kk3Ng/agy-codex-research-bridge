@@ -48,7 +48,9 @@ sh /path/to/agy-codex-research-bridge/scripts/install.sh --codex "$(command -v c
 
 ## 权限、目录与额度
 
-bridge.json 由本机操作者维护。roots 指向已存在的研究目录；stateDir 指向私有状态目录。allowWrite 默认 false，打开后仍需在创建 Worker 时指定 workspace-write。仅将已授权创建、修改并可能清理临时文件的实验副本加入写目录，原始数据保存在只读来源。Worker 自身的 tools/skills 和本机已信任的 MCP 可能具有独立权限，详见[合规与限制](compliance.md)。
+bridge.json 由本机操作者维护。roots 指向研究目录，stateDir 指向私有状态目录。`allowWrite` 和 `allowGpu` 默认均为 false。项目安装命令可加 `--allow-write` 和 `--allow-gpu` 单独或同时启用，对已有配置重跑时保留其他字段和状态库。PowerShell 安装脚本对应 `-AllowWrite` 和 `-AllowGpu`。旧式安装可运行 `node scripts/setup.ts .swarm --allow-write --allow-gpu`。修改已有项目时沿用原安装目录；权限变化后重启该 MCP，并通过 `codex_health` 确认两个开关。要撤销权限，将相应字段改为 false 后重启。
+
+开启项目写授权后，创建 Worker 或对已有 Worker 执行 configure 时指定 `mode: "workspace-write"`。只读和写入模式均由原生沙箱执行；若 Windows 回读仍为只读，检查该 Codex 用户目录的 Windows 沙箱设置和项目授权。GPU 开关控制 App Server 子进程的设备环境。默认将 CUDA/HIP 可见设备设为 -1，开启后沿用宿主传入的设备范围，宿主未设置时由本地运行时发现设备。驱动、硬件以及任务本身的授权仍决定能否执行 GPU 实验。详见[合规与限制](compliance.md)。
 
 需要修改同一代码库的两个分支时，可在原 Git 仓库为两个不同 Worker 预先创建独立 worktree：
 

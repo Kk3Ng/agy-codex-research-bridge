@@ -6,7 +6,7 @@
 |---|---|---|
 | codex_health | 无 | 版本、账号、模型、目录与资源限制。defaultCwd 是创建 Worker 时的默认目录，resumeThread 是配置限定的旧 Thread ID，独立模式返回 null |
 | codex_create_worker | worker, cwd?, model, effort, mode? | 省略 cwd 时使用 defaultCwd，mode 默认 read-only。旧对话模式会绑定指定 ID，只允许一个 Worker 名称。调用方无法通过 MCP 任意选择桌面历史。相同名称和参数可重试 |
-| codex_worker | action, worker? | list 列 Worker；get 含配置和最近 20 项任务；resume 精确恢复并对账；close 退订。除 list 外需要 worker |
+| codex_worker | action, worker?, model?, effort?, mode? | list 列 Worker，get 返回配置和最近 20 项任务，resume 恢复并对账，close 退订。configure 修改指定 Worker 的设置，返回其配置与原 Thread ID。后三个参数仅用于 configure |
 | codex_submit | assignments 数组 | 每项含 worker、key、prompt，可选 timeoutSeconds。整个批次原子入库，返回各任务 ID，允许异步派发；每个 Worker 内 FIFO |
 | codex_wait | tasks, ms? | 等到任一任务终态、未知或需审批；返回全部请求任务的状态。默认 15000 ms，范围 0–30000。ms=0 立即查询。取消等待不会取消任务 |
 | codex_result | task, view?, offset?, limit? | summary 默认，含状态、摘要、证据、问题、产物和官方用量。full 按 JS 字符串索引分页最终文本；events 用递增 seq 游标；artifacts 用行偏移。next=null 表示本页到底 |
@@ -15,6 +15,14 @@
 | codex_usage | resumeQueue? | 返回官方主/次额度窗口、普通额度是否可用、暂停情况。resumeQueue 为 true 时要求官方恢复信号 |
 
 ### 最小调用序列
+
+同一条 Codex 对话完成一轮后，可以直接调用 `codex_worker` 调整下一轮。例如，只把已有 Worker 的思考强度改为 xhigh：
+
+```json
+{"action":"configure","worker":"projectk-main","effort":"xhigh"}
+```
+
+可在同一次调用中指定 `model` 和 `mode`。省略的字段沿用已有值。模型与 effort 组合须出现在 `codex_health.models`；写模式要求项目已启用 `allowWrite`，并满足工作目录隔离要求。该 Worker 的排队、执行、待对账任务和活动 Goal 须先结束。空闲 Worker 会按原 ID 恢复并核对原生配置，已关闭 Worker 保存设置且保持关闭，下一次 resume 时核对。改配本身不提交模型任务，无需重启 MCP。
 
 先调用 codex_health；将下面 MODEL、EFFORT 和 ABSOLUTE_DIR 替换为该账号实际返回的值。工具名与参数分别交给 MCP 调用。
 

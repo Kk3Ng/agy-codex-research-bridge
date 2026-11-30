@@ -27,6 +27,7 @@ export class Bridge {
   proto: Protocol;
   store: Store;
   private loaded = new Set<string>();
+  private reconfiguring = new Set<string>();
   private lifecycle = Promise.resolve();
   private pending = new Set<Promise<void>>();
   private dispatching = new Set<string>();
@@ -162,6 +163,7 @@ export class Bridge {
       ),
       goalsEnabled: this.nativeGoals,
       allowWrite: this.config.allowWrite,
+      allowGpu: this.config.allowGpu,
       maxConcurrent: this.config.maxConcurrent,
       maxQueue: this.config.maxQueue,
       maxTasks: this.config.maxTasks,
@@ -182,6 +184,15 @@ export class Bridge {
     )
       throw new Precondition('工作目录或写授权已变更');
     if (w.mode !== 'workspace-write' && w.mode !== 'read-only') throw new Precondition('未知沙箱配置');
+  }
+  private async checkModel(model: string, effort: string) {
+    const m = (await catalog(this.app)).find((v) => v.model === model);
+    if (!m?.efforts.includes(effort)) throw Error('模型或 effort 不可用；请查看 codex_health 的模型目录');
+  }
+  private hasWork(w: Worker) {
+    return w.goalSlot || this.store.db.prepare(
+      "SELECT 1 FROM tasks WHERE worker=? AND state NOT IN ('failed','interrupted','completed') LIMIT 1",
+    ).get(w.id);
   }
   private get nativeGoals() {
     return !this.config.resumeThread && this.config.allowGoals && !this.config.maxTasks && !this.config.maxTaskSeconds;
@@ -213,12 +224,11 @@ export class Bridge {
           existing.effort !== effort ||
           existing.mode !== mode
         )
-          throw Error('Worker 名称已绑定其他配置');
+          throw Error('Worker 名称已绑定其他配置。修改 model、effort 或 mode 请用 codex_worker 的 configure');
         return existing;
       }
       await this.checkAuth();
-      const m = (await catalog(this.app)).find((v) => v.model === model);
-      if (!m?.efforts.includes(effort)) throw Error('模型或 effort 不可用；请查看 codex_health 的模型目录');
+      await this.checkModel(model, effort);
       const target = this.config.resumeThread;
       if (target) {
         if (this.store.workers().some((v) => v.thread === target))
@@ -264,29 +274,70 @@ export class Bridge {
       ...threadParams(w, this.nativeGoals),
       excludeTurns: true,
     });
-    verifyThread(this.config, w, r, w.thread);
+    try {
+      verifyThread(this.config, w, r, w.thread);
+    } catch (e) {
+      // 清掉被拒绝的原生配置，下一次恢复才能按操作者选择重新加载。
+      await this.app.call('thread/unsubscribe', { threadId: w.thread });
+      throw e;
+    }
     this.loaded.add(w.id);
+  }
+  configure(id: string, changes: Partial<Pick<Worker, 'model' | 'effort' | 'mode'>>) {
+    return this.serial(async () => {
+      const w = this.store.worker(id);
+      const next = {
+        ...w,
+        model: changes.model ?? w.model,
+        effort: changes.effort ?? w.effort,
+        mode: changes.mode ?? w.mode,
+      };
+      if (!changes.model && !changes.effort && !changes.mode) throw Error('请指定 model、effort 或 mode');
+      this.validate(next);
+      if (w.model === next.model && w.effort === next.effort && w.mode === next.mode) return w;
+      if (this.hasWork(w)) throw Error('请先完成或取消该 Worker 的待处理任务，并结束活动 Goal');
+      this.reconfiguring.add(id);
+      try {
+        await this.checkAuth();
+        await this.checkModel(next.model, next.effort);
+        if (!w.closed) {
+          this.isolation(next);
+          if (this.config.resumeThread) await this.requireIdle(w.thread);
+          // 已加载的原生 Thread 会忽略 resume 的新参数。先退订，再用同一 ID 恢复和回读。
+          if (this.loaded.has(id)) {
+            await this.app.call('thread/unsubscribe', { threadId: w.thread });
+            this.loaded.delete(id);
+          }
+          await this.load(next);
+        }
+        try {
+          this.store.db.prepare('UPDATE workers SET model=?,effort=?,mode=? WHERE id=?')
+            .run(next.model, next.effort, next.mode, id);
+        } catch (e) {
+          if (this.loaded.delete(id)) await this.app.call('thread/unsubscribe', { threadId: w.thread });
+          throw e;
+        }
+        return this.store.worker(id);
+      } finally {
+        this.reconfiguring.delete(id);
+      }
+    });
   }
   async worker(action: string, id?: string) {
     if (action === 'list') return this.store.workers();
-    const w = this.store.worker(id!);
-    if (action === 'get')
+    if (action === 'get') {
+      const w = this.store.worker(id!);
       return {
         ...w,
         tasks: this.store.db
           .prepare('SELECT id,state,turn,created FROM tasks WHERE worker=? ORDER BY rowid DESC LIMIT 20')
           .all(w.id),
       };
+    }
     return this.serial(async () => {
+      const w = this.store.worker(id!);
       if (action === 'close') {
-        if (
-          this.store.worker(w.id).goalSlot ||
-          this.store.db
-            .prepare(
-              "SELECT 1 FROM tasks WHERE worker=? AND state NOT IN ('failed','interrupted','completed') LIMIT 1",
-            )
-            .get(w.id)
-        )
+        if (this.hasWork(w))
           throw Error('先清除 Goal 并完成或中断待处理任务');
         this.store.db.prepare('UPDATE workers SET closed=1 WHERE id=?').run(w.id);
         try {
@@ -323,6 +374,7 @@ export class Bridge {
           return String(old.id);
         }
         if (this.store.paused()) throw Error('队列已暂停：' + this.store.paused());
+        if (this.reconfiguring.has(w.id)) throw Error('Worker 正在改配，请在 configure 返回后重新提交');
         if (w.closed) throw Error('Worker 已关闭');
         this.validate(w);
         if (

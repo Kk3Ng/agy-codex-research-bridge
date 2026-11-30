@@ -29,7 +29,7 @@ const transport = new StdioClientTransport({
   args: [path.resolve(import.meta.dirname, '../src/main.ts'), path.resolve(file)],
   stderr: 'inherit',
 });
-const direct = new AppClient(cfg.codex, cfg.codexHome);
+const direct = new AppClient(cfg.codex, cfg.codexHome, undefined, cfg.allowGpu);
 const tool = async (name: string, args: Wire) => {
   const reply = await bridge.callTool({ name, arguments: args });
   const body = (reply.content as { text: string }[])[0].text;

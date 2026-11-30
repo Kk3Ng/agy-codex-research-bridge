@@ -21,7 +21,7 @@ async function main() {
   ]) {
     if (!protocol.methods.has(method)) throw Error('本机协议缺少 ' + method);
   }
-  const bridge = new Bridge(c, new AppClient(c.codex, c.codexHome, c.resumeThread), protocol),
+  const bridge = new Bridge(c, new AppClient(c.codex, c.codexHome, c.resumeThread, c.allowGpu), protocol),
     server = mcp(bridge);
   let stopping: Promise<void> | undefined;
   const stop = () =>

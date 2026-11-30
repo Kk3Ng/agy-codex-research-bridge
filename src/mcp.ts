@@ -59,13 +59,18 @@ export function mcp(bridge: Bridge) {
   );
   register(
     'codex_worker',
-    '列出、查看、恢复或关闭 Worker。get 包含最近任务。close 保留历史。',
+    '列出、查看、恢复、关闭 Worker，或用 configure 原地修改 model、effort、mode。空闲或关闭后可改配，保留 Thread ID。',
     {
-      action: z.enum(['list', 'get', 'resume', 'close']),
+      action: z.enum(['list', 'get', 'resume', 'close', 'configure']),
       worker: name.optional(),
+      model: text.optional(),
+      effort: text.optional(),
+      mode: z.enum(['read-only', 'workspace-write']).optional(),
     },
     (v) => {
       if (v.action !== 'list' && !v.worker) throw Error('需要 worker');
+      if (v.action === 'configure') return bridge.configure(v.worker!, v);
+      if (v.model || v.effort || v.mode) throw Error('修改配置请使用 configure');
       return bridge.worker(v.action, v.worker);
     },
   );

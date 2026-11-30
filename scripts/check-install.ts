@@ -29,6 +29,8 @@ try {
         tools,
         roots: health.roots,
         defaultCwd: health.defaultCwd,
+        allowWrite: health.allowWrite,
+        allowGpu: health.allowGpu,
         resumeThread: health.resumeThread,
         modelCount: health.models.length,
       },
