@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "hybrid-research": {
+      "command": "/absolute/path/to/node",
+      "args": [
+        "/absolute/path/to/agy-codex-research-bridge/src/main.ts",
+        "/absolute/path/to/bridge.json"
+      ],
+      "timeoutSeconds": 180
+    }
+  }
+}

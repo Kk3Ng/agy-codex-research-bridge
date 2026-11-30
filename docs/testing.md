@@ -1,0 +1,69 @@
+# 测试报告
+
+### 桌面侧栏隔离回归（2026-11-30）
+
+原生 App Server 在桥接专用目录保存测试 Thread，重启后用原 ID 成功恢复。另一个独立 App Server 无法按该 ID 恢复，Codex Desktop 侧栏也未出现该会话。类型检查与 26 项自动测试通过。该项验证只覆盖会话隔离和恢复。
+
+以下为 2026-11-30 的 Windows 验收记录。环境为官方 Codex CLI 0.171.0-alpha.13.2、Node 24.14.0、Vitest 4.1.12。带模型推理的对照与 Harness 测试在引入独立历史目录前使用 ChatGPT 登录完成。
+
+## 已执行
+
+| 项目 | 证据与结果 |
+|---|---|
+| 类型与自动测试 | npm run check 通过。普通 Windows 用户环境 Vitest 25/25 通过，覆盖同名配置校验、拒绝 API key、独立 Thread、同一线程串行、消息隔离、批量回滚、幂等冲突、早到事件、分页、限时等待、审批、超时、预算、模型改道、限额、网络退避、发送后断线、重启、目录联接、独立进程环境及官方 SDK 调用。受限开发沙箱禁止创建目录联接，该项在普通用户环境实测 |
+| 实际安装配置 | node scripts/check-install.ts .swarm 通过。SDK 加载实际生成的 AGY 工作区条目，获得 9 个工具、10 个可见模型、chatgpt 登录和 3 个白名单工作目录。关闭 MCP 后按 PID 检查，本次桥接和 App Server 均已退出 |
+| 真实模型与会话 | gpt-6.2-astra / low 成功创建并回读设置；实际产生最终消息与官方 token 事件。MCP 服务重启后，用同一 Worker 恢复原 Thread |
+| 两个同时执行的 Worker | 两个不同的 Thread 及 Turn 同时 running。向第一个 Turn 发送 steer 后得到 21；另一个收到 interrupt 后终态为 interrupted |
+| 原生子 Agent | 真实父任务要求用一个原生子 Agent 计算 7×8。返回 56，同时捕获 2 个 subAgentActivity 和 1 个 collabAgentToolCall 完成事件。父 Thread 的官方累计 token 快照为 69373；不能据此分解子 Agent 的独立账单 |
+| 原生 Goal | 在测试线程设 1000 token 预算，get 返回 active 与相同预算，随后 clear 返回 cleared=true。未运行至触发预算停止 |
+| 空 Thread 和异常退出 | 最初实测未命名空 Thread 退订后报 no rollout found。改为创建时调用公开 thread/name/set；不提交推理即可退订并恢复。强制终止本次自检专用 App Server 后，新 PID 恢复原 Thread ID |
+| Windows 终端与真实产物 | 首次失败，原生错误为 registered Core process has no package identity，模型报告未写入。改用官方 MCP SDK 默认子进程环境及必要系统变量后，原生 command/exec 在同一沙箱返回 5。重跑独立写入测试，Worker 修正首次计算写出的 null，桥接索引到新 JSON；验收脚本独立读盘核对 median=5。保留了两次任务记录 |
+| Skills、说明和原生工具 | skills/list 在不同验收工作目录分别返回 52 和 15 个 Skill；mcpServerStatus/list 返回 4 项。放置测试 AGENTS.md 后，原生 instructionSources 报告了两个 AGENTS.md 条目 |
+| 额度、故障、超时 | 故障注入验证额度耗尽后拒绝新任务、未收到官方恢复信号时拒绝解锁；未知发送结果只对账，证据不足会冻结。等待可提前完成及取消；执行超时通过 turn/interrupt。没有故意耗尽真实订阅或人为制造公网故障 |
+| 安全与费用路径 | 模型经官方 App Server，源码未直接调用模型 API；对照与子 Agent 使用了真实订阅推理。安装自检、查状态与结果没有提交 turn/start。未读取账单，未测精确费用 |
+
+## 与直接调用官方 App Server 对照
+
+同一台机器、相同只读工作目录、模型、effort 和任务文本，两条独立新 Thread，顺序运行。桥接组使用官方 MCP SDK；直接组通过原生 App Server JSON-RPC 提交。使用“中位数=4”的固定输出要求测试交付正确性。任务提示本身包含预期答案，因此这项结果不能评价推理质量。不包含 Gemini 规划或真实 AGY 渲染时间。
+
+| 观测 | MCP 桥接 | 直接 App Server |
+|---|---:|---:|
+| 从发起提交至取得结果，毫秒 | 15988 | 10245 |
+| 官方 totalTokens | 21594 | 23022 |
+| inputTokens | 21563 | 22991 |
+| cachedInputTokens（已包含于输入） | 8704 | 15488 |
+| outputTokens | 31 | 31 |
+| 返回结果 | 中位数=4 | 中位数=4 |
+
+两组均未计入创建 Thread 的时间。桥接时间包含入队、认证/额度预检与 MCP 返回。初次对照时，两端继承的进程环境未完全统一，原生上下文和缓存命中也不同。单样本无法分离负载、缓存和桥接开销，更不能据此估算长期速度、科研质量或节费率。后续已统一子进程环境，并独立实测终端和产物链路；没有再次运行双组计时。
+
+## 复现
+
+```sh
+npm run check
+npm test
+npm run setup -- .swarm
+node scripts/check-install.ts .swarm
+npm run probe
+```
+
+用独立测试安装目录运行需要原生状态库的验收。先 `node scripts/setup.ts <测试目录>`；从 probe 结果选择模型/effort，再运行：
+
+```sh
+node scripts/harness.ts <测试bridge.json> <模型> <effort>
+node scripts/harness.ts <测试bridge.json> <模型> <effort> --subagent
+node scripts/harness.ts <测试bridge.json> <模型> <effort> --controls
+node scripts/harness.ts <测试bridge.json> <模型> <effort> --artifact
+npm run compare -- <测试bridge.json> <模型> <effort>
+```
+
+第一条创建独立 Thread、读能力并对自己的子进程做故障恢复，不提交模型任务。带选项的 Harness 验收和 compare 使用订阅推理。--controls 在 allowGoals=true 时附测 Goal；--artifact 需要在空测试目录启用 allowWrite。脚本会创建具名测试 Thread，保留在原生历史中。已打开的 AGY 服务与验收脚本使用不同状态目录。
+
+## 仍需在 AGY Desktop 完成的验收
+
+1. 用户主动打开安装生成的 agy-workspace，在默认 Gemini 会话发送 README 中的只读检查。确认工具名、真实 Astra 目录及工作目录与独立自检一致。
+2. 用一个轻量研究任务要求同一 Worker 连续执行两轮，第一轮给出只在该 Thread 出现的实验代号，第二轮要求回忆代号。核对 Thread 相同、Turn 不同；另一 Worker 不应拥有这段上下文。
+3. 实际任务运行超过一次 30 秒 wait 时，验证 Gemini 能在同一个活跃会话再次 wait 并取得结果。若客户端停在该回合，记录其版本、提示和任务 ID，手动恢复会话后可查询同一任务。
+4. 使用示例验证文献查新、最小实验、负结果和独立复验的完整决策过程。核对真实数据、Baseline 与实验日志。没有在本次工程验收中运行 AIGC-IQA 科研实验，也没有验证整轮科研质量。
+
+AGY Desktop 的手动验收和 macOS 实机验收当前均未执行。

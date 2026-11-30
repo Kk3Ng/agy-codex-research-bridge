@@ -1,0 +1,14 @@
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { prepareWorkerHome, readConfig } from '../src/config.ts';
+import { childEnv } from '../src/protocol.ts';
+
+const config = readConfig(path.resolve(process.argv[2] ?? '.swarm/bridge.json'));
+const home = prepareWorkerHome(config.codexHome);
+const result = spawnSync(config.codex, ['login', '-c', 'forced_login_method="chatgpt"'], {
+  env: childEnv(home),
+  stdio: 'inherit',
+  windowsHide: true,
+});
+if (result.error) throw result.error;
+process.exitCode = result.status ?? 1;

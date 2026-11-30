@@ -1,0 +1,125 @@
+import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import { redact } from './config.ts';
+
+export type Worker = {
+  id: string;
+  thread: string;
+  cwd: string;
+  model: string;
+  effort: string;
+  mode: string;
+  closed: number;
+  goalSlot: number;
+};
+export type Task = {
+  id: string;
+  worker: string;
+  key: string;
+  digest: string;
+  prompt: string;
+  state: string;
+  turn: string | null;
+  created: number;
+  started: number | null;
+  ended: number | null;
+  timeout: number | null;
+  answer: string;
+  problem: string | null;
+  usage: string | null;
+  stopReason: string | null;
+};
+export const finished = ['completed', 'interrupted', 'failed'];
+export class Store {
+  db: DatabaseSync;
+  private lock: DatabaseSync;
+  constructor(dir: string, codexHome: string) {
+    this.lock = new DatabaseSync(path.join(dir, 'owner.sqlite'));
+    try {
+      this.lock.exec('BEGIN EXCLUSIVE');
+    } catch {
+      this.lock.close();
+      throw Error('该状态目录已有桥接实例');
+    }
+    this.db = new DatabaseSync(path.join(dir, 'swarm.sqlite'));
+    this.db.exec(
+      'PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;',
+    );
+    this.db.exec(
+      [
+        'CREATE TABLE IF NOT EXISTS workers(id TEXT PRIMARY KEY,thread TEXT UNIQUE NOT NULL,cwd TEXT NOT NULL,model TEXT NOT NULL,effort TEXT NOT NULL,mode TEXT NOT NULL,closed INTEGER DEFAULT 0,goalSlot INTEGER DEFAULT 0)',
+        "CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,worker TEXT NOT NULL REFERENCES workers(id),key TEXT NOT NULL,digest TEXT NOT NULL,prompt TEXT NOT NULL,state TEXT NOT NULL,turn TEXT,created INTEGER NOT NULL,started INTEGER,ended INTEGER,timeout INTEGER,answer TEXT NOT NULL DEFAULT '',problem TEXT,usage TEXT,stopReason TEXT, UNIQUE(worker,key), UNIQUE(worker,turn))",
+        "CREATE UNIQUE INDEX IF NOT EXISTS one_dispatch ON tasks(worker) WHERE state IN ('preparing','starting','running','stopping','uncertain')",
+        'CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,task TEXT NOT NULL REFERENCES tasks(id),at INTEGER NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL)',
+        'CREATE INDEX IF NOT EXISTS task_events ON events(task,seq)',
+        'CREATE TABLE IF NOT EXISTS artifacts(task TEXT NOT NULL REFERENCES tasks(id),path TEXT NOT NULL,PRIMARY KEY(task,path))',
+        'CREATE TABLE IF NOT EXISTS answers(task TEXT NOT NULL REFERENCES tasks(id),item TEXT NOT NULL,text TEXT NOT NULL,PRIMARY KEY(task,item))',
+        'CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,task TEXT NOT NULL REFERENCES tasks(id),kind TEXT NOT NULL,details TEXT NOT NULL,expires INTEGER NOT NULL,decision TEXT)',
+      ].join(';'),
+    );
+    const bound = this.db.prepare("SELECT value FROM meta WHERE key='codexHome'").get()?.value;
+    if (
+      this.db.prepare('SELECT 1 FROM workers LIMIT 1').get() &&
+      (typeof bound !== 'string' || path.relative(bound, codexHome) !== '')
+    ) {
+      this.close();
+      throw Error(
+        '此调度库包含其他 Codex 目录的 Worker。请为新 Worker 配置新的 stateDir，原库及历史仍保留。',
+      );
+    }
+    this.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('codexHome',?)").run(codexHome);
+    this.db.exec("UPDATE tasks SET state='uncertain' WHERE state IN ('starting','running','stopping')");
+    this.db.exec("UPDATE tasks SET state='queued' WHERE state='preparing'");
+    this.db.exec("UPDATE approvals SET decision='decline' WHERE decision IS NULL");
+  }
+  tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+  workers() {
+    return this.db.prepare('SELECT * FROM workers ORDER BY rowid').all() as Worker[];
+  }
+  worker(id: string) {
+    const w = this.db.prepare('SELECT * FROM workers WHERE id=?').get(id) as Worker | undefined;
+    if (!w) throw Error('未知 Worker');
+    return w;
+  }
+  task(id: string) {
+    const t = this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Task | undefined;
+    if (!t) throw Error('未知 Task');
+    return t;
+  }
+  tasks() {
+    return this.db.prepare('SELECT * FROM tasks ORDER BY created,rowid').all() as Task[];
+  }
+  active() {
+    return this.db
+      .prepare(
+        "SELECT * FROM tasks WHERE state IN ('preparing','starting','running','stopping','uncertain') ORDER BY created,rowid",
+      )
+      .all() as Task[];
+  }
+  event(id: string, kind: string, detail: string = '') {
+    this.db
+      .prepare('INSERT INTO events(task,at,kind,detail) VALUES(?,?,?,?)')
+      .run(id, Date.now(), kind, redact(detail).slice(0, 800));
+  }
+  pause(reason: string) {
+    this.db.prepare("INSERT OR REPLACE INTO meta VALUES('paused',?)").run(redact(reason));
+  }
+  paused() {
+    return this.db.prepare("SELECT value FROM meta WHERE key='paused'").get()?.value ?? null;
+  }
+  close() {
+    this.db.close();
+    this.lock.close();
+  }
+}

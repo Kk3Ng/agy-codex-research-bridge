@@ -1,0 +1,106 @@
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { z } from 'zod';
+
+const absolute = z.string().refine(path.isAbsolute, '需要绝对路径');
+export const defaultWorkerHome = () => path.join(homedir(), '.hybrid-research-swarm', 'codex-home');
+const settings = z
+  .object({
+    codex: z.string().min(1).default('codex'),
+    codexHome: absolute.default(defaultWorkerHome),
+    stateDir: absolute,
+    roots: z.array(absolute).min(1),
+    allowWrite: z.boolean().default(false),
+    maxConcurrent: z.number().int().min(1).max(32).default(2),
+    maxQueue: z.number().int().min(0).max(1000).default(8),
+    maxTasks: z.number().int().positive().optional(),
+    maxTaskSeconds: z.number().int().positive().max(604800).optional(),
+    allowGoals: z.boolean().default(false),
+    humanApprovalSeconds: z.number().int().min(5).max(600).optional(),
+  })
+  .strict();
+export type Config = z.infer<typeof settings>;
+export function inside(root: string, candidate: string) {
+  const rel = path.relative(root, candidate);
+  return !rel || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
+export function overlaps(a: string, b: string) {
+  return inside(a, b) || inside(b, a);
+}
+// 首次安装时目标可能还不存在，先解析已有父目录中的链接。
+function canonicalLocation(p: string): string {
+  if (existsSync(p)) return realpathSync.native(p);
+  const parent = path.dirname(p);
+  if (parent === p) throw Error('目录所在的卷不存在');
+  return path.join(canonicalLocation(parent), path.basename(p));
+}
+export function workerHome(location: string) {
+  if (!path.isAbsolute(location)) throw Error('Worker 的 Codex 目录必须使用绝对路径');
+  const home = canonicalLocation(path.resolve(location));
+  const desktop = [path.join(homedir(), '.codex'), process.env.CODEX_HOME].filter((p): p is string => !!p);
+  if (desktop.some((p) => overlaps(canonicalLocation(path.resolve(p)), home))) {
+    throw Error('Worker 的 Codex 目录必须与桌面 Codex 目录分开');
+  }
+  return home;
+}
+export function prepareWorkerHome(location: string) {
+  const home = workerHome(location);
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  return workerHome(home);
+}
+export function checkedPath(root: string, candidate: string) {
+  if (!inside(root, candidate)) throw Error('路径越界');
+  let part = root;
+  for (const segment of path.relative(root, candidate).split(path.sep).filter(Boolean)) {
+    part = path.join(part, segment);
+    if (lstatSync(part).isSymbolicLink()) throw Error('符号链接或目录联接不属于可索引路径');
+  }
+  const real = realpathSync.native(candidate);
+  if (!inside(root, real)) throw Error('路径越界');
+  return real;
+}
+export function readConfig(file: string): Config {
+  const c = settings.parse(JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
+  if (c.codex !== 'codex' && !path.isAbsolute(c.codex)) throw Error('codex 必须是绝对路径或 codex');
+  c.roots = c.roots.map((p) => realpathSync.native(p));
+  if (c.roots.some((p) => !statSync(p).isDirectory())) throw Error('工作目录必须存在');
+  mkdirSync(c.stateDir, { recursive: true, mode: 0o700 });
+  c.stateDir = realpathSync.native(c.stateDir);
+  c.codexHome = workerHome(c.codexHome);
+  if (overlaps(c.codexHome, c.stateDir) || c.roots.some((p) => overlaps(c.codexHome, p))) {
+    throw Error('Worker 的 Codex 目录须与研究目录和调度库分开');
+  }
+  if (
+    c.roots.some(
+      (p) =>
+        overlaps(p, c.stateDir) ||
+        inside(p, realpathSync.native(file)) ||
+        ['src', 'scripts', 'node_modules'].some((d) =>
+          overlaps(p, path.resolve(import.meta.dirname, '..', d)),
+        ),
+    )
+  ) {
+    throw Error('研究根目录须与服务代码、配置文件和状态目录隔离');
+  }
+  return c;
+}
+export function workspace(c: Config, cwd: string) {
+  if (!path.isAbsolute(cwd)) throw Error('cwd 必须是绝对路径');
+  const root = c.roots.find((r) => inside(r, cwd));
+  if (!root) throw Error('工作目录越界');
+  const real = checkedPath(root, path.resolve(cwd));
+  if (!statSync(real).isDirectory()) throw Error('工作目录必须是目录');
+  return real;
+}
+export function redact(s: string) {
+  return s
+    .replace(/-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?-----END [^\n]*PRIVATE KEY-----/g, '[已脱敏]')
+    .replace(/\b(?:sk-[\w-]{12,}|AIza[\w-]{20,}|gh[pousr]_[\w]{12,}|ya29\.[\w.-]+)\b/g, '[已脱敏]')
+    .replace(/(Bearer\s+)[^\s"']+/gi, '$1[已脱敏]')
+    .replace(
+      /((?:[\w-]*(?:token|password|secret|api[_-]?key))["']?\s*[:=]\s*["']?)[^\s,"'}]+/gi,
+      '$1[已脱敏]',
+    );
+}
+export const message = (error: unknown) => redact(error instanceof Error ? error.message : String(error));

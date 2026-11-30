@@ -1,0 +1,44 @@
+# AGY–Codex Research Bridge
+
+让 Google Antigravity Desktop（AGY）里的 Gemini 通过本地 MCP，把文献查新、实验和独立复验交给多个原生 Codex Worker。每个 Worker 都保留自己的研究目录和会话。你可以让 Gemini 读回结果，再把后续问题交给做过该实验的同一个 Worker。
+
+## 快速开始
+
+准备好 Antigravity Desktop、Node.js 24.14 或更高版本（含 npm）及支持 App Server 的官方 Codex。在克隆的项目根目录运行以下命令。登录步骤使用官方 Codex 的 ChatGPT 登录流程，Worker 的会话保存在独立目录。
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm run setup -- .swarm
+npm run login -- .swarm/bridge.json
+node scripts/check-install.ts .swarm
+```
+
+1. 在 AGY 中把生成的 `.swarm/agy-workspace` 文件夹添加到项目。
+2. 在 **Customizations → Installed → MCP Servers** 中找到 `hybrid-research`。如果之前已连接该服务，可在它的菜单中选择 **Restart**。
+3. 在默认 Gemini 会话发送下面的指令。成功连接后，你会看到这台机器实际提供的模型和工作目录。
+
+> 使用 /research-orchestration，实际调用 codex_health。告诉我 Codex 的登录类型、可用模型、最大并发数和工作目录。这次只检查连接。
+
+默认安装创建三个只读研究目录，最多同时运行两个顶层 Worker。需要写实验文件时，在生成的 `bridge.json` 中启用 `allowWrite`，重启服务，并在委派时指定 `workspace-write`。具体步骤见[安装、注册与回滚](docs/install.md)。可以从[跨生成器图像质量评估示例](examples/aigc-iqa.md)开始。
+
+## 已验证的边界
+
+Windows 已实测通过官方 MCP SDK 调用 Codex、按原 Thread ID 重启恢复、运行原生子 Agent、并行派发、引导和中断任务。AGY Desktop 默认 Gemini 的完整多轮流程，以及 macOS 实机运行，仍待验证。运行环境、对照数据和复现步骤见[验收报告](docs/testing.md)。
+
+## 工程入口
+
+| 入口 | 用途 |
+|---|---|
+| [架构设计](docs/architecture.md) · [能力矩阵](docs/capabilities.md) | 调度、恢复、信任边界和依据 |
+| [接口手册](docs/tools.md) | 9 个 MCP 工具、状态和错误处理 |
+| [合规与限制](docs/compliance.md) | 订阅、数据传递、审批及本地执行边界 |
+| [科研 Skill](skills/research-orchestration/SKILL.md) · [任务示例](examples/aigc-iqa.md) | 查新、实验、独立复验和停止条件 |
+| [变更记录](CHANGELOG.md) | 版本范围 |
+| [源码](src) · [脚本](scripts) · [测试](tests) | Node 原生运行 TypeScript，SQLite 调度，官方 MCP SDK、Zod、Vitest |
+
+```sh
+npm run check
+npm test
+```
+
+项目源码采用 [MIT 许可证](LICENSE)。使用 Antigravity 和 Codex 时，各自的账号、订阅及服务条款仍然适用。

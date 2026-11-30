@@ -1,0 +1,13 @@
+node_modules/
+.verify/
+.swarm/
+coverage/
+*.sqlite*
+/AGENTS.md
+.env
+.env.*
+!.env.example
+.codex/
+.hybrid-research-swarm/
+auth.json
+*.log
