@@ -6,7 +6,7 @@ import { mcp } from './mcp.ts';
 
 process.umask(0o077);
 async function main() {
-  const file = process.env.SWARM_CONFIG ?? process.argv[2];
+  const file = process.argv[2] ?? process.env.SWARM_CONFIG;
   if (!file) throw Error('需要 SWARM_CONFIG 或配置文件路径参数，见 npm run setup');
   const c = readConfig(file);
   const protocol = await inspectProtocol(c.codex, c.codexHome, c.resumeThread);

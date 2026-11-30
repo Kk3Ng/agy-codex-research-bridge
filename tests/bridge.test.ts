@@ -432,6 +432,59 @@ describe('调度及原生会话', () => {
       { timeout: 2400 },
     );
   });
+  it('运行中收到额度暂停通知会立刻唤醒已经在等待的调用', async () => {
+    await create();
+    const { id } = submit();
+    await running(id);
+    const controller = new AbortController();
+    const waiting = b.wait([id], 30000, controller.signal);
+    try {
+      app.emit('notice', 'account/rateLimits/updated', { rateLimits: { primary: { usedPercent: 100 } } });
+      await expect(Promise.race([waiting, new Promise(resolve => setTimeout(resolve, 200))]))
+        .resolves.toMatchObject([{ state: 'running', queuePaused: expect.any(String) }]);
+    } finally { controller.abort(); }
+  });
+  it('在派发预检中取消后，即使原生请求失败也保留取消状态', async () => {
+    await create();
+    const preflight = Promise.withResolvers<Wire>();
+    vi.spyOn(app, 'call').mockImplementationOnce(() => preflight.promise);
+    const { id } = submit();
+    await b.interrupt(id);
+    preflight.reject(Error('connection lost'));
+    await vi.waitFor(() => expect(b.status(id)).toMatchObject({ state: 'interrupted', problem: '按请求中断' }));
+    expect(app.calls.filter(c => c.name === 'turn/start')).toHaveLength(0);
+  });
+  it('中断回包丢失后自动核对原生终态，接着派发同一 Worker 的下一项', async () => {
+    await create();
+    const first = submit();
+    const t = await running(first.id);
+    const next = submit('a', 'two');
+    vi.spyOn(app, 'call').mockImplementationOnce(async () => {
+      app.history.get(t.thread)![0].status = 'interrupted';
+      throw Error('interrupt response lost');
+    });
+    expect((await b.interrupt(t.id)).state).toBe('uncertain');
+    await vi.waitFor(() => expect(b.status(t.id).state).toBe('interrupted'), { timeout: 2600 });
+    await running(next.id);
+    expect(app.calls.filter(c => c.name === 'turn/start')).toHaveLength(2);
+  });
+  it('对账期间收到完成通知后，旧的运行中快照不会复活任务', async () => {
+    await create();
+    const t = await running(submit().id);
+    app.emit('offline');
+    const snapshot = structuredClone(app.history.get(t.thread));
+    const original = app.call.bind(app);
+    vi.spyOn(app, 'call').mockImplementation(async (name, p) => {
+      if (name === 'thread/turns/list') {
+        app.end(t.thread, t.turn!, 'done');
+        return { data: snapshot };
+      }
+      return original(name, p);
+    });
+    await b.reconcile();
+    expect(b.status(t.id).state).toBe('completed');
+    expect(b.result(t.id, 'full', 0, 20)).toMatchObject({ text: 'done' });
+  });
   it('直接经过原生 Goal RPC，限制保留的并发槽', async () => {
     await create();
     await create('b');
@@ -499,6 +552,12 @@ describe('调度及原生会话', () => {
       await client.connect(clientTransport);
       expect((await client.listTools()).tools).toHaveLength(9);
       const call = (name: string, args: Wire) => client.callTool({ name, arguments: args });
+      cfg.projectDir = cfg.roots[1];
+      expect((await call('codex_health', { expectedProject: cfg.roots[0] })).isError).toBe(true);
+      expect(app.calls).toHaveLength(0);
+      const health = await call('codex_health', { expectedProject: cfg.projectDir });
+      expect(JSON.parse((health.content as { text: string }[])[0].text))
+        .toMatchObject({ projectDir: cfg.projectDir, defaultCwd: cfg.roots[0] });
       const created = await call('codex_create_worker', {
         worker: 'a',
         model: 'fixture',

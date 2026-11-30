@@ -1,11 +1,17 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 
 const absolute = z.string().refine(path.isAbsolute, '需要绝对路径');
 export const defaultWorkerHome = () => path.join(homedir(), '.hybrid-research-swarm', 'codex-home');
 export const desktopHome = () => path.resolve(process.env.CODEX_HOME || path.join(homedir(), '.codex'));
+export function projectServerName(project: string) {
+  const real = realpathSync.native(project);
+  const key = process.platform === 'win32' ? real.toLowerCase() : real;
+  return 'hybrid-research-' + createHash('sha256').update(key).digest('hex').slice(0, 12);
+}
 export const threadId = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
 const settings = z
   .object({

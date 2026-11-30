@@ -42,8 +42,8 @@ export function mcp(bridge: Bridge) {
       },
     );
   }
-  register('codex_health', '检查官方版本、登录类型、可选模型、effort、运行目录和调度限制。', {}, () =>
-    bridge.health(),
+  register('codex_health', '核对当前 AGY 项目绝对路径 expectedProject，再检查登录、模型、目录和调度限制。', { expectedProject: text.optional() }, (v) =>
+    bridge.health(v.expectedProject),
   );
   register(
     'codex_create_worker',

@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, readFileSync,
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { readConfig } from '../src/config.ts';
+import { projectServerName, readConfig } from '../src/config.ts';
 
 it('默认使用 AGY 项目；自定义目录和原 Thread 可独立切换，切回后沿用原状态', () => {
   const temp = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'agy-project-')));
@@ -18,7 +18,7 @@ it('默认使用 AGY 项目；自定义目录和原 Thread 可独立切换，切
   const get = () => {
     const registered = JSON.parse(readFileSync(registry, 'utf8'));
     expect(registered.mcpServers.other).toEqual({ command: 'other' });
-    return readConfig(registered.mcpServers['hybrid-research'].args[1]);
+    return readConfig(registered.mcpServers[projectServerName(project)].args[1]);
   };
   try {
     mkdirSync(custom, { recursive: true });
@@ -31,6 +31,22 @@ it('默认使用 AGY 项目；自定义目录和原 Thread 可独立切换，切
     expect(original.roots).toEqual([project]);
     expect(original.resumeThread).toBeUndefined();
     expect(existsSync(path.join(project, 'worker-a'))).toBe(false);
+    // 模拟旧版生成的项目注册与可手动导入的片段。
+    const service = projectServerName(project);
+    const registered = JSON.parse(readFileSync(registry, 'utf8'));
+    const oldEntry = registered.mcpServers[service];
+    const fragment = path.join(path.dirname(oldEntry.args[1]), 'mcp-entry.json');
+    writeFileSync(fragment, JSON.stringify({ mcpServers: { 'hybrid-research': oldEntry } }));
+    delete registered.mcpServers[service];
+    registered.mcpServers['hybrid-research'] = { ...oldEntry, disabled: true };
+    writeFileSync(registry, JSON.stringify(registered));
+    run();
+    const migrated = JSON.parse(readFileSync(registry, 'utf8')).mcpServers;
+    expect(migrated[service]).toMatchObject({ disabled: true, args: oldEntry.args });
+    expect(migrated['hybrid-research']).toBeUndefined();
+    expect(JSON.parse(readFileSync(fragment, 'utf8')).mcpServers[service]).toEqual(oldEntry);
+    expect(get()).toEqual(original);
+    expect(projectServerName(data)).not.toBe(service);
     const id = randomUUID();
     run('--workdir', data, '--resume-thread', 'codex://threads/' + id);
     const attached = get();
@@ -50,6 +66,8 @@ it('默认使用 AGY 项目；自定义目录和原 Thread 可独立切换，切
     run('--allow-gpu');
     run();
     expect(get()).toEqual({ ...original, allowWrite: true, allowGpu: true });
+    run('--codex', process.execPath);
+    expect(get()).toMatchObject({ codex: process.execPath, stateDir: original.stateDir });
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });
 

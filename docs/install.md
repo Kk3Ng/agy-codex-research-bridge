@@ -8,7 +8,7 @@
 & "D:\tools\agy-codex-research-bridge\scripts\install.ps1"
 ```
 
-也可在桥接仓库先运行 `npm.cmd ci --ignore-scripts --no-audit --no-fund`，再运行 `node scripts/setup.ts --project "<实际 AGY 项目目录>"`。若 AGY 的 PATH 仅能找到 cmd/ps1 包装器，首次安装传 `--codex` 加官方原生 codex.exe 的绝对路径。商店应用升级后，若原路径失效，在 bridge.json 更新 codex 并重启 MCP。
+也可在桥接仓库先运行 `npm.cmd ci --ignore-scripts --no-audit --no-fund`，再运行 `node scripts/setup.ts --project "<实际 AGY 项目目录>"`。若 AGY 的 PATH 仅能找到 cmd/ps1 包装器，传 `--codex` 加官方原生 codex.exe 的绝对路径。商店应用升级后，也可用该参数更新已有项目的可执行文件路径并重启该 MCP。
 
 ## macOS
 
@@ -42,7 +42,9 @@ sh /path/to/agy-codex-research-bridge/scripts/install.sh --codex "$(command -v c
 
 旧式命令 `node scripts/setup.ts <隔离安装目录> [Codex路径]` 仍可生成独立的 agy-workspace 及 worker-a/b/c，适合运行仓库内的隔离验收脚本。已有这种部署的项目继续使用原配置与调度库。迁移到项目注册时，先结束任务、停用旧服务并从该 AGY 项目移除旧 agy-workspace，再执行项目安装。
 
-在自己的 AGY 研究工作区注册时，可备份已有的 .agents/mcp_config.json，将 mcp-entry.json 的 mcpServers 中单个 hybrid-research 条目合并进去，再把交付的 Skill 目录复制到 .agents/skills。若使用 AGY App 的全局配置，先在 MCP Servers 标题处使用 Copy Config File Path 确定实际位置。相同状态目录同一时间由一个 MCP 实例持有；请只启用一处注册。
+每个项目的服务名由项目真实路径生成，形如 `hybrid-research-<12位后缀>`。重跑同一项目的安装命令会迁移由本安装器生成的旧项目注册，沿用原配置、Worker 和状态库。手动导入时请使用生成的 mcp-entry.json 中的完整服务名。旧式隔离安装仍使用 `hybrid-research`。相同状态目录同一时间由一个 MCP 实例持有。
+
+在 Gemini 会话中先按项目专属服务名使用内置工具发现，再调用它的 `codex_health`，传入当前 AGY 项目文件夹作为 `expectedProject`。核对返回的 `projectDir`、研究目录 `defaultCwd` 和 `resumeThread`。AGY 可以延迟加载工具定义；若服务仍未出现，重新加载该项目的注册。若只找到另一个项目的服务，停止委派。[AGY 自定义配置发现](https://antigravity.google/docs/customization-discovery) · [AGY MCP 工具发现](https://antigravity.google/docs/mcp)
 
 启动脚本为 `npm start -- <bridge.json绝对路径>`，协议使用进程标准输入输出。AGY 模板直接运行 node 规避 npm 的启动提示污染 stdout。命令行诊断请使用 `node scripts/check-install.ts <安装目录>` 或 `npm run probe`。Codex 的登录和原生状态库需要本机用户权限；受限开发沙箱的测试结果可能不同。
 

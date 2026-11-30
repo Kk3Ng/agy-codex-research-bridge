@@ -12,10 +12,10 @@ npm run setup -- --project "<AGY 项目绝对路径>"
 ```
 
 1. 首次新建 Worker 时，用 `npm run login -- "<安装输出的 bridge.json 路径>"` 完成官方 ChatGPT 登录。直接从研究项目目录执行 `node <桥接仓库>/scripts/setup.ts` 时可省略 `--project`。
-2. 在 **Customizations → Installed → MCP Servers** 中找到 `hybrid-research`。如果之前已连接该服务，可在它的菜单中选择 **Restart**。
+2. 记下安装输出的项目专属 MCP 名称，形如 `hybrid-research-<12位后缀>`。若在 AGY 打开项目后更新了注册，重新加载该项目的服务。
 3. 在默认 Gemini 会话发送下面的指令。成功连接后，你会看到这台机器实际提供的模型和工作目录。
 
-> 使用 /research-orchestration，实际调用 codex_health。告诉我 Codex 的登录类型、可用模型、最大并发数和工作目录。这次只检查连接。
+> 使用 /research-orchestration，通过 AGY 的内置工具发现机制找到本项目注册的服务。调用它的 codex_health，把当前 AGY 项目文件夹的绝对路径作为 expectedProject。告诉我项目和研究目录、登录状态及可用模型。这次只检查连接，服务不匹配时停止。
 
 默认在 AGY 项目根目录工作，新 Worker 的聊天保存在独立历史目录。安装时可分别选择工作目录与会话。
 
@@ -33,7 +33,7 @@ npm run setup -- --project "<AGY 项目绝对路径>"
 
 ## 已验证的边界
 
-Windows 已实测通过官方 MCP SDK 调用 Codex、按原 Thread ID 重启恢复、运行原生子 Agent、并行派发、引导和中断任务。AGY Desktop 默认 Gemini 的完整多轮流程，以及 macOS 实机运行，仍待验证。运行环境、对照数据和复现步骤见[验收报告](docs/testing.md)。
+Windows 已在 AGY Desktop 的 Gemini 会话中完成两轮真实委派，验证了项目专属服务、同一 Codex 对话切换 effort 及跨轮记忆。官方 MCP SDK 另行验证了服务重连后切模型和复用已有任务。macOS 尚待实机验收。[验收报告](docs/testing.md)
 
 ## 工程入口
 

@@ -4,7 +4,7 @@
 
 | 工具 | 参数 | 返回与语义 |
 |---|---|---|
-| codex_health | 无 | 版本、账号、模型、目录与资源限制。defaultCwd 是创建 Worker 时的默认目录，resumeThread 是配置限定的旧 Thread ID，独立模式返回 null |
+| codex_health | expectedProject? | 传入当前 AGY 项目文件夹的绝对路径，匹配后才读取账号和模型。projectDir 是注册项目，defaultCwd 是 Worker 默认研究目录，resumeThread 是指定的旧 Thread ID。旧式隔离安装的 projectDir 为 null |
 | codex_create_worker | worker, cwd?, model, effort, mode? | 省略 cwd 时使用 defaultCwd，mode 默认 read-only。旧对话模式会绑定指定 ID，只允许一个 Worker 名称。调用方无法通过 MCP 任意选择桌面历史。相同名称和参数可重试 |
 | codex_worker | action, worker?, model?, effort?, mode? | list 列 Worker，get 返回配置和最近 20 项任务，resume 恢复并对账，close 退订。configure 修改指定 Worker 的设置，返回其配置与原 Thread ID。后三个参数仅用于 configure |
 | codex_submit | assignments 数组 | 每项含 worker、key、prompt，可选 timeoutSeconds。整个批次原子入库，返回各任务 ID，允许异步派发；每个 Worker 内 FIFO |

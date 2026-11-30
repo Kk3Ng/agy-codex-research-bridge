@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { AppClient, RpcError, type Protocol, type Wire } from './protocol.ts';
 import { checkedPath, overlaps, message, redact, workspace, type Config } from './config.ts';
@@ -136,7 +136,14 @@ export class Bridge {
     this.pending.add(p);
     void p.catch((e) => console.error(message(e))).finally(() => this.pending.delete(p));
   }
-  async health() {
+  private pause(reason: string) {
+    this.store.pause(reason);
+    this.wake.emit('change');
+  }
+  async health(expectedProject?: string) {
+    if (expectedProject && (!path.isAbsolute(expectedProject) || !this.config.projectDir ||
+        path.relative(this.config.projectDir, realpathSync.native(expectedProject)) !== ''))
+      throw Error('此 MCP 与当前 AGY 项目不匹配，请选择安装命令输出的项目专属服务');
     const auth = await account(this.app);
     return {
       version: this.proto.version,
@@ -145,6 +152,7 @@ export class Bridge {
       auth,
       models: auth.type === 'chatgpt' ? await catalog(this.app) : [],
       roots: this.config.roots,
+      projectDir: this.config.projectDir ?? null,
       defaultCwd: this.config.roots[0],
       resumeThread: this.config.resumeThread ?? null,
       capabilities: Object.fromEntries(
@@ -450,7 +458,7 @@ export class Bridge {
       await this.checkAuth();
       const q = await quota(this.app);
       if (q.blocked) {
-        this.store.pause('官方额度已达上限');
+        this.pause('官方额度已达上限');
         throw new Precondition('官方额度已达上限');
       }
       if (this.config.resumeThread) await this.requireIdle(this.config.resumeThread);
@@ -482,10 +490,12 @@ export class Bridge {
         await this.interrupt(id, this.store.task(id).stopReason!);
     } catch (e) {
       const error = message(e);
-      if (quotaError.test(error)) this.store.pause(error);
+      const stopReason = this.store.task(id).stopReason;
+      if (quotaError.test(error)) this.pause(error);
       if (sent && (!(e instanceof RpcError) || ![-32601, -32602].includes(e.code))) {
         this.uncertain(id, error);
-        this.scheduleRecovery();
+      } else if (!sent && stopReason) {
+        this.finish(id, 'interrupted', stopReason);
       } else if (!sent && this.closing) {
         this.store.db.prepare("UPDATE tasks SET state='queued' WHERE id=?").run(id);
       } else if (
@@ -493,7 +503,6 @@ export class Bridge {
         !this.store.paused() &&
         !(e instanceof Precondition) &&
         (!(e instanceof RpcError) || e.code === -32001) &&
-        !this.store.task(id).stopReason &&
         (this.attempts.get(id) ?? 0) < 2
       ) {
         const n = (this.attempts.get(id) ?? 0) + 1;
@@ -539,12 +548,15 @@ export class Bridge {
     this.store.db.prepare("UPDATE tasks SET state='uncertain',problem=? WHERE id=?").run(redact(why), id);
     this.store.event(id, 'uncertain', why);
     this.wake.emit('change');
+    this.scheduleRecovery();
   }
   private finish(id: string, state: string, why: string | null = null) {
     const old = this.store.task(id);
     if (finished.includes(old.state)) return;
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
+    this.attempts.delete(id);
+    this.retries.delete(id);
     this.store.db
       .prepare('UPDATE tasks SET state=?,ended=?,problem=?,prompt=? WHERE id=?')
       .run(state, Date.now(), why ? redact(why) : null, '', id);
@@ -584,7 +596,7 @@ export class Bridge {
   private complete(t: Task, turn: Wire) {
     for (const i of turn.items ?? []) this.item(t, i);
     const err = turn.error ? redact(JSON.stringify(turn.error)) : null;
-    if (err && quotaError.test(err)) this.store.pause(err);
+    if (err && quotaError.test(err)) this.pause(err);
     const reason = this.store.task(t.id).stopReason;
     const state = reason && turn.status === 'completed' ? 'interrupted' : turn.status;
     if (finished.includes(state)) this.finish(t.id, state, reason ?? err);
@@ -598,7 +610,7 @@ export class Bridge {
           s.spendControlReached ||
           [s.primary, s.secondary].some((w) => w?.usedPercent >= 100))
       )
-        this.store.pause('官方额度通知已达上限');
+        this.pause('官方额度通知已达上限');
       return;
     }
     if (
@@ -661,7 +673,7 @@ export class Bridge {
       return;
     }
     if (name === 'error' && quotaError.test(JSON.stringify(p.error)))
-      this.store.pause('官方限额：' + message(p.error?.message));
+      this.pause('官方限额：' + message(p.error?.message));
     if (name === 'model/rerouted')
       this.own(this.interrupt(t.id, '模型改道 ' + p.fromModel + ' → ' + p.toModel).then(() => {}));
     if (name === 'turn/completed') this.complete(t, p.turn);
@@ -679,6 +691,8 @@ export class Bridge {
         await this.load(w);
         let found = false;
         for await (const turn of turns(this.app, this.proto, w.thread)) {
+          // 查历史期间也可能收到同一 Turn 的实时完成通知。
+          if (this.store.task(t.id).state !== 'uncertain') break;
           if (
             t.turn
               ? turn.id !== t.turn
@@ -701,7 +715,8 @@ export class Bridge {
           } else this.complete(t, turn);
           break;
         }
-        if (!found) this.uncertain(t.id, '原生历史尚不能确认此提交；保留同一 Task ID');
+        if (!found && this.store.task(t.id).state === 'uncertain')
+          this.uncertain(t.id, '原生历史尚不能确认此提交；保留同一 Task ID');
       } catch (e) {
         this.uncertain(t.id, message(e));
       }
@@ -856,7 +871,7 @@ export class Bridge {
   }
   async usage(resume: boolean) {
     const q = await quota(this.app);
-    if (q.blocked) this.store.pause('官方额度已达上限');
+    if (q.blocked) this.pause('官方额度已达上限');
     if (resume) {
       if (q.blocked || q.ordinaryUsageAllowed !== true) throw Error('官方未确认普通额度已恢复');
       this.store.db.exec("DELETE FROM meta WHERE key='paused'");

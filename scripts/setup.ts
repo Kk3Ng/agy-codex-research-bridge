@@ -7,7 +7,7 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { defaultWorkerHome, desktopHome, inside, readConfig, threadId } from '../src/config.ts';
+import { defaultWorkerHome, desktopHome, inside, projectServerName, readConfig, threadId } from '../src/config.ts';
 const root = fileURLToPath(new URL('../', import.meta.url));
 if (process.argv.includes('--help')) {
   console.log(
@@ -53,7 +53,10 @@ const registry = existsSync(localMcp) ? readJson(localMcp) : {};
 if (!registry || typeof registry !== 'object' || Array.isArray(registry) ||
     ('mcpServers' in registry && (!registry.mcpServers || typeof registry.mcpServers !== 'object' ||
       Array.isArray(registry.mcpServers)))) throw Error('已有 MCP 配置格式无法合并');
-const previous = registry.mcpServers?.['hybrid-research'];
+const generic = 'hybrid-research';
+const serverName = legacy ? generic : projectServerName(project);
+const previousName = registry.mcpServers?.[serverName] ? serverName : generic;
+const previous = registry.mcpServers?.[previousName];
 const main = path.join(root, 'src', 'main.ts');
 let previousConfig;
 if (!legacy && previous) {
@@ -82,8 +85,9 @@ const writeNew = (file: string, obj: unknown) =>
   writeFileSync(file, JSON.stringify(obj, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 const savedConfig = existsSync(cfg) ? readJson(cfg) : undefined;
 let candidate = savedConfig;
+const requestedBinary = values.codex ?? positionals[1];
 if (!candidate) {
-  let bin = positionals[1] ?? values.codex ?? previousConfig?.codex;
+  let bin = requestedBinary ?? previousConfig?.codex;
   if (!bin && process.platform === 'win32') {
     try {
       bin = execFileSync('where.exe', ['codex.exe'], { encoding: 'utf8', windowsHide: true })
@@ -112,6 +116,7 @@ if (!candidate) {
 }
 candidate = {
   ...candidate,
+  ...(requestedBinary !== undefined ? { codex: requestedBinary } : {}),
   ...(values['allow-write'] ? { allowWrite: true } : {}),
   ...(values['allow-gpu'] ? { allowGpu: true } : {}),
 };
@@ -122,15 +127,16 @@ function validateProfile(file: string) {
 }
 const entry = {
   mcpServers: {
-    'hybrid-research': {
+    [serverName]: {
       command: process.execPath,
       args: [main, cfg],
       timeoutSeconds: 180,
     },
   },
 };
-if (!existsSync(registration)) writeNew(registration, entry);
-else if (JSON.stringify(JSON.parse(readFileSync(registration, 'utf8'))) !== JSON.stringify(entry))
+const savedEntry = existsSync(registration) ? readJson(registration) : undefined;
+if (savedEntry && !isDeepStrictEqual(savedEntry, entry) &&
+    !isDeepStrictEqual(savedEntry, { mcpServers: { [generic]: entry.mcpServers[serverName] } }))
   throw Error('已有不同的注册片段，请保留后另选安装目录');
 mkdirSync(skill, { recursive: true, mode: 0o700 });
 const bundled = readFileSync(path.join(root, 'skills', 'research-orchestration', 'SKILL.md'));
@@ -142,6 +148,7 @@ else {
     const bundledVersions = [
       'd20b3019ff307a0e4e53c377c851da9f3ef0ee01ade0592782bc97cc7b64b3a6',
       '45db47dba16e3bd6ef5e50afe44d457f2ffcceb1816e7ee8c6feb1383d0f8983',
+      '9dbf35b33c813b40d68551204b36c3915c1928a9691e023aabe1832599883b9c',
     ];
     if (!bundledVersions.includes(createHash('sha256').update(current).digest('hex')))
       throw Error('项目已有自定义 Skill，已保留；请手动合并');
@@ -152,7 +159,7 @@ else {
     } finally { rmSync(temporary, { force: true }); }
   }
 }
-if (legacy && previous && !isDeepStrictEqual(previous, entry.mcpServers['hybrid-research']))
+if (legacy && previous && !isDeepStrictEqual(previous, entry.mcpServers[serverName]))
   throw Error('已有不同 MCP 配置，请另选安装目录');
 if (!isDeepStrictEqual(candidate, savedConfig)) {
   const temporary = cfg + '.' + randomUUID() + '.tmp';
@@ -169,9 +176,19 @@ if (!isDeepStrictEqual(candidate, savedConfig)) {
 } else {
   validateProfile(cfg);
 }
-const desired = { ...previous, ...entry.mcpServers['hybrid-research'] };
-if (!isDeepStrictEqual(previous, desired)) {
-  const merged = { ...registry, mcpServers: { ...registry.mcpServers, 'hybrid-research': desired } };
+if (!savedEntry) writeNew(registration, entry);
+else if (!isDeepStrictEqual(savedEntry, entry)) {
+  const temporary = registration + '.' + randomUUID() + '.tmp';
+  try {
+    writeNew(temporary, entry);
+    renameSync(temporary, registration);
+  } finally { rmSync(temporary, { force: true }); }
+}
+const desired = { ...previous, ...entry.mcpServers[serverName] };
+if (previousName !== serverName || !isDeepStrictEqual(previous, desired)) {
+  const servers = { ...registry.mcpServers, [serverName]: desired };
+  if (previousName !== serverName) delete servers[previousName];
+  const merged = { ...registry, mcpServers: servers };
   if (!existsSync(localMcp)) writeNew(localMcp, merged);
   else {
     const temporary = localMcp + '.' + randomUUID() + '.tmp';
@@ -183,4 +200,5 @@ if (!isDeepStrictEqual(previous, desired)) {
   }
 }
 console.log('桥接配置 ' + cfg + '\nAGY 工作区 ' + agy + '\n研究目录 ' + roots.join(', ') +
-  '\n会话 ' + (resumeThread ?? '独立新 Worker') + '\n生效时请在 AGY 中重启 hybrid-research。');
+  '\n会话 ' + (resumeThread ?? '独立新 Worker') + '\nAGY MCP 服务 ' + serverName +
+  '\n在 AGY 中选择此名称的服务，先核对 codex_health 的 projectDir、defaultCwd 和 resumeThread。');
