@@ -1,5 +1,5 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")/.."
-npm ci --ignore-scripts --no-audit --no-fund
-node scripts/setup.ts "$@"
+bridge_dir=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+(cd "$bridge_dir" && npm ci --ignore-scripts --no-audit --no-fund)
+exec node "$bridge_dir/scripts/setup.ts" "$@"

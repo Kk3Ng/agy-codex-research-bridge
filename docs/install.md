@@ -2,37 +2,45 @@
 
 ## Windows
 
-确认当前 PowerShell 中 `codex --version` 和 `node --version` 可用。Node 需 24.14 或更高，使用其内置 TypeScript 与 SQLite。在项目目录安装并用现有 ChatGPT 账号为 Worker 登录：
+确认当前 PowerShell 中 `codex --version` 和 `node --version` 可用。Node 需 24.14 或更高。从 AGY 研究项目的目录运行安装脚本，以下路径换为你的桥接仓库路径。
 
 ```powershell
-.\scripts\install.ps1 -InstallDir (Join-Path $PWD '.swarm')
-npm run login -- .swarm/bridge.json
-node scripts/check-install.ts .swarm
+& "D:\tools\agy-codex-research-bridge\scripts\install.ps1"
 ```
 
-若 PowerShell 环境不运行脚本，依次执行 `npm.cmd ci --ignore-scripts --no-audit --no-fund` 和 `node scripts/setup.ts .swarm` 即可。若 AGY 的 PATH 仅能找到 cmd/ps1 包装器，给安装脚本传 `-CodexPath` 加官方原生 codex.exe 的绝对路径。桌面商店应用升级后，若原路径失效，只需在 bridge.json 更新 codex 并重启 MCP。
+也可在桥接仓库先运行 `npm.cmd ci --ignore-scripts --no-audit --no-fund`，再运行 `node scripts/setup.ts --project "<实际 AGY 项目目录>"`。若 AGY 的 PATH 仅能找到 cmd/ps1 包装器，首次安装传 `--codex` 加官方原生 codex.exe 的绝对路径。商店应用升级后，若原路径失效，在 bridge.json 更新 codex 并重启 MCP。
 
 ## macOS
 
-安装 Node、官方 Codex 并在本机完成 ChatGPT 登录。在终端切换到项目目录：
+安装 Node 和官方 Codex，在终端切换到 AGY 研究项目目录。
 
 ```sh
-sh scripts/install.sh "$HOME/.hybrid-research-swarm" "$(command -v codex)"
-npm run login -- "$HOME/.hybrid-research-swarm/bridge.json"
-node scripts/check-install.ts "$HOME/.hybrid-research-swarm"
+sh /path/to/agy-codex-research-bridge/scripts/install.sh --codex "$(command -v codex)"
 ```
 
-在 AGY 打开安装目录下的 agy-workspace。脚本把 node、服务入口、配置和找到的 Codex 路径写为绝对路径，适用于桌面应用的精简 PATH。在本次 Windows 验收中，macOS 的二进制执行、文件权限及 GUI 注册尚未实机测试。
+在 AGY 打开原项目。注册使用绝对路径，适用于桌面应用的精简 PATH。macOS 尚待实机验收。
+
+## 项目、工作目录与会话
+
+首次安装时，`--project` 指向 AGY 项目中实际添加的文件夹。省略时使用调用目录。默认 Worker 就在该项目根目录工作，`--workdir` 可指向另一个已有目录，相对路径按项目目录解析。多个只读 Worker 可以共享目录，写入 Worker 需要独占其目录。项目内只写 AGY 注册和 Skill，私有配置与调度库存放在用户目录的 `.hybrid-research-swarm/projects/` 下。需要自定义存放位置可传 `--install-dir`，后续切换时沿用同一值。
+
+在原 Codex 桌面对话结束当前轮后，复制本地会话链接，将 `--resume-thread "codex://threads/<UUID>"` 加到项目安装命令。也可直接提供完整 UUID。配置会将原桌面账号和该 ID 配对，每次委派都在选定目录里接着同一 Thread 运行。原来引用的文件仍位于原路径。接管期间只从一端派发任务，项目内发起的同一 Thread 各轮串行。认证、工作目录或线程无法验证时，调用会返回错误。已归档会话需先在 Codex 中取消归档。
+
+首次不填会话参数使用独立新 Worker 模式。已有项目再次运行安装命令会保留上次选择；显式传 `--new-thread` 可切回独立历史目录。在这个模式下使用新的 Worker 名称可以开始全新对话，已注册的名称仍指向原 Thread。切换目录或模式前结束待办任务并停用旧服务，设置后在 AGY 的 MCP Servers 中启用或重启。每组选择保留自己的状态库，切回可继续之前的 Worker。
+
+独立模式首次登录，在桥接仓库执行 `npm run login -- "<安装输出的 bridge.json 路径>"`。续用桌面对话时沿用桌面登录。在 AGY 中调用 `codex_health` 核对 `defaultCwd` 和 `resumeThread`。也可在 AGY 尚未启动该服务时运行 `node scripts/check-install.ts "<AGY 项目目录>"`。
 
 ## Worker 的独立历史目录
 
-生产 MCP、验收 Worker 和直接对照组都从专用 `CODEX_HOME` 启动。默认路径为用户主目录下的 `.hybrid-research-swarm/codex-home`，可用 bridge.json 的 `codexHome` 指定其他专用位置。原生会话及 SQLite 索引保存在这个目录。目录内的登录状态和用户级配置也独立，项目内的 AGENTS.md 仍由原生 Codex 发现。依赖个人 Codex 目录的 MCP 或 Skills 需要在专用配置中单独启用。官方登录工具直接处理认证。[Codex 本地目录](https://developers.openai.com/codex/config-advanced) · [Codex 登录](https://developers.openai.com/codex/auth)
+新建 Worker 的 MCP、验收脚本和直接对照组均从专用 `CODEX_HOME` 启动。默认路径为用户主目录下的 `.hybrid-research-swarm/codex-home`，可用 bridge.json 的 `codexHome` 指定其他专用位置。目录内的登录状态和用户级配置独立，项目内的 AGENTS.md 仍由原生 Codex 发现。显式续用桌面对话的项目使用桌面 Codex 配置及其已授权工具。[Codex 本地目录](https://developers.openai.com/codex/config-advanced) · [Codex 登录](https://developers.openai.com/codex/auth)
 
 从共享桌面历史的旧版升级时，若原调度库已有 Worker，请保留库和原生会话，为独立部署设置新的空 stateDir。旧 Thread ID 仍属于旧目录。空的调度库可以直接绑定专用目录。要从桌面侧栏整理旧线程可使用归档，本机受检版本要求取消归档后才能继续运行该线程。配置完成后重启 AGY 中的这一个 MCP 服务。
 
 ## 注册方式
 
-默认安装目录含 agy-workspace/.agents/mcp_config.json 和 skills/research-orchestration/SKILL.md（在同一个 .agents 目录下）。直接在 AGY 项目中添加 agy-workspace 文件夹。打开 Customizations → Installed，查看 MCP 连接和 Skill，必要时使用该服务的 Restart。可以用 `/research-orchestration` 显式选择 Skill。安装脚本遇到不同的既有配置或 Skill 会保留文件并报告冲突。
+项目安装会将注册项合并到项目下的 `.agents/mcp_config.json` 并安装 `.agents/skills/research-orchestration/SKILL.md`。保留其他服务，遇到不同来源的同名服务或自定义 Skill 会报告冲突。打开 Customizations → Installed 查看连接，使用 `/research-orchestration` 可显式选择 Skill。
+
+旧式命令 `node scripts/setup.ts <隔离安装目录> [Codex路径]` 仍可生成独立的 agy-workspace 及 worker-a/b/c，适合运行仓库内的隔离验收脚本。已有这种部署的项目继续使用原配置与调度库。迁移到项目注册时，先结束任务、停用旧服务并从该 AGY 项目移除旧 agy-workspace，再执行项目安装。
 
 在自己的 AGY 研究工作区注册时，可备份已有的 .agents/mcp_config.json，将 mcp-entry.json 的 mcpServers 中单个 hybrid-research 条目合并进去，再把交付的 Skill 目录复制到 .agents/skills。若使用 AGY App 的全局配置，先在 MCP Servers 标题处使用 Copy Config File Path 确定实际位置。相同状态目录同一时间由一个 MCP 实例持有；请只启用一处注册。
 

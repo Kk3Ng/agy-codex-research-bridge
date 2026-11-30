@@ -4,6 +4,8 @@ node_modules/
 coverage/
 *.sqlite*
 /AGENTS.md
+/.agents/mcp_config.json
+/.agents/skills/research-orchestration/
 .env
 .env.*
 !.env.example

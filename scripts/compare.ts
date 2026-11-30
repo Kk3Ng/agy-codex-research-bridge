@@ -17,8 +17,9 @@ import {
 const [file, model, effort] = process.argv.slice(2);
 if (!file || !model || !effort)
   throw Error('用法：npm run compare -- 配置路径 目录中的模型ID effort（运行两次真实轻量推理）');
-const cfg = readConfig(path.resolve(file)),
-  cwd = cfg.roots[0];
+const cfg = readConfig(path.resolve(file));
+if (cfg.resumeThread) throw Error('对照测试请使用独立测试配置');
+const cwd = cfg.roots[0];
 const w = { id: 'compare-' + randomUUID(), cwd, model, effort, mode: 'read-only' };
 const prompt =
   '计算数列 [2,4,9] 的中位数。只在 summary 中回答中位数=4，evidence 给出排序后的数列。无需工具或子 Agent。';

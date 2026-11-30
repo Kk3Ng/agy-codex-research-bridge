@@ -5,10 +5,14 @@ import { z } from 'zod';
 
 const absolute = z.string().refine(path.isAbsolute, '需要绝对路径');
 export const defaultWorkerHome = () => path.join(homedir(), '.hybrid-research-swarm', 'codex-home');
+export const desktopHome = () => path.resolve(process.env.CODEX_HOME || path.join(homedir(), '.codex'));
+export const threadId = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
 const settings = z
   .object({
     codex: z.string().min(1).default('codex'),
     codexHome: absolute.default(defaultWorkerHome),
+    resumeThread: threadId.optional(),
+    projectDir: absolute.optional(),
     stateDir: absolute,
     roots: z.array(absolute).min(1),
     allowWrite: z.boolean().default(false),
@@ -44,7 +48,11 @@ export function workerHome(location: string) {
   }
   return home;
 }
-export function prepareWorkerHome(location: string) {
+export function prepareWorkerHome(location: string, resumeThread?: string) {
+  if (resumeThread) {
+    threadId.parse(resumeThread);
+    return realpathSync.native(location);
+  }
   const home = workerHome(location);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   return workerHome(home);
@@ -67,18 +75,20 @@ export function readConfig(file: string): Config {
   if (c.roots.some((p) => !statSync(p).isDirectory())) throw Error('工作目录必须存在');
   mkdirSync(c.stateDir, { recursive: true, mode: 0o700 });
   c.stateDir = realpathSync.native(c.stateDir);
-  c.codexHome = workerHome(c.codexHome);
-  if (overlaps(c.codexHome, c.stateDir) || c.roots.some((p) => overlaps(c.codexHome, p))) {
+  c.codexHome = c.resumeThread ? realpathSync.native(c.codexHome) : workerHome(c.codexHome);
+  if (overlaps(c.codexHome, c.stateDir) || c.roots.some((p) =>
+    overlaps(c.codexHome, p) || overlaps(canonicalLocation(desktopHome()), p))) {
     throw Error('Worker 的 Codex 目录须与研究目录和调度库分开');
   }
+  const protectCode = !c.projectDir || c.allowWrite;
   if (
     c.roots.some(
       (p) =>
         overlaps(p, c.stateDir) ||
         inside(p, realpathSync.native(file)) ||
-        ['src', 'scripts', 'node_modules'].some((d) =>
+        (protectCode && ['src', 'scripts', 'node_modules'].some((d) =>
           overlaps(p, path.resolve(import.meta.dirname, '..', d)),
-        ),
+        )),
     )
   ) {
     throw Error('研究根目录须与服务代码、配置文件和状态目录隔离');

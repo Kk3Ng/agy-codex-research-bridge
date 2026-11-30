@@ -10,8 +10,9 @@ if (!file || !model || !effort)
   throw Error(
     '用法：node scripts/harness.ts 配置 模型 effort [--subagent|--controls|--artifact]，可选项会运行真实推理',
   );
-const cfg = readConfig(path.resolve(file)),
-  app = new AppClient(cfg.codex, cfg.codexHome),
+const cfg = readConfig(path.resolve(file));
+if (cfg.resumeThread) throw Error('验收脚本请使用独立测试配置');
+const app = new AppClient(cfg.codex, cfg.codexHome),
   proto = await inspectProtocol(cfg.codex, cfg.codexHome);
 const b = new Bridge(cfg, app, proto);
 const emit = (event: string, data: unknown) => console.log(JSON.stringify({ event, data }));

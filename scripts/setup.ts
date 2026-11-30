@@ -1,25 +1,83 @@
 import path from 'node:path';
-import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import {
+  existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { defaultWorkerHome } from '../src/config.ts';
+import { defaultWorkerHome, desktopHome, inside, readConfig, threadId } from '../src/config.ts';
 const root = fileURLToPath(new URL('../', import.meta.url));
 if (process.argv.includes('--help')) {
   console.log(
-    'node scripts/setup.ts [安装目录] [官方 codex 可执行文件绝对路径]\n生成配置、独立工作目录及 AGY 注册片段。',
+    'node scripts/setup.ts [--project AGY项目目录] [--workdir 研究目录] [--resume-thread UUID或对话链接 | --new-thread] [--install-dir 外部配置目录] [--codex 可执行文件]\n旧版隔离安装：node scripts/setup.ts 安装目录 [可执行文件]',
   );
   process.exit(0);
 }
-const dir = path.resolve(process.argv[2] ?? path.join(homedir(), '.hybrid-research-swarm'));
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    project: { type: 'string' },
+    workdir: { type: 'string' },
+    'resume-thread': { type: 'string' },
+    'new-thread': { type: 'boolean' },
+    'install-dir': { type: 'string' },
+    codex: { type: 'string' },
+  },
+});
+const legacy = positionals.length > 0;
+if ((legacy && Object.keys(values).length) || positionals.length > 2 ||
+    (values['resume-thread'] !== undefined && values['new-thread'])) throw Error('安装参数冲突，见 --help');
+const digest = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 24);
+const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
+const npmCaller = process.env.npm_lifecycle_event === 'setup' ? process.env.INIT_CWD : undefined;
+const project = realpathSync.native(path.resolve(values.project ?? npmCaller ?? process.cwd()));
+if (!statSync(project).isDirectory()) throw Error('项目路径必须是目录');
+const projectKey = process.platform === 'win32' ? project.toLowerCase() : project;
+const defaultBase = path.join(homedir(), '.hybrid-research-swarm', 'projects', digest(projectKey));
+const base = path.resolve(positionals[0] ?? values['install-dir'] ?? defaultBase);
+const agy = legacy ? path.join(base, 'agy-workspace') : project;
+const custom = path.join(agy, '.agents');
+const localMcp = path.join(custom, 'mcp_config.json');
+const skill = path.join(custom, 'skills', 'research-orchestration');
+const target = path.join(skill, 'SKILL.md');
+for (const file of [localMcp, target]) {
+  for (let part = file; part !== agy; part = path.dirname(part)) {
+    if (lstatSync(part, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('注册路径含符号链接或目录联接');
+  }
+}
+const registry = existsSync(localMcp) ? readJson(localMcp) : {};
+if (!registry || typeof registry !== 'object' || Array.isArray(registry) ||
+    ('mcpServers' in registry && (!registry.mcpServers || typeof registry.mcpServers !== 'object' ||
+      Array.isArray(registry.mcpServers)))) throw Error('已有 MCP 配置格式无法合并');
+const previous = registry.mcpServers?.['hybrid-research'];
+const main = path.join(root, 'src', 'main.ts');
+let previousConfig;
+if (!legacy && previous) {
+  const previousFile = previous.args?.[1];
+  if (previous.command !== process.execPath || previous.args?.[0] !== main || previous.args.length !== 2 ||
+      typeof previousFile !== 'string' || !inside(base, previousFile))
+    throw Error('已有不同来源的 hybrid-research 注册项，已保留');
+  previousConfig = readJson(previousFile);
+  if (previousConfig.projectDir !== project) throw Error('已有注册项属于其他项目，已保留');
+}
+const workdir = realpathSync.native(path.resolve(project, values.workdir ?? previousConfig?.roots[0] ?? project));
+if (!statSync(workdir).isDirectory()) throw Error('研究目录必须存在');
+const requestedThread = values['resume-thread'] ?? previousConfig?.resumeThread;
+const resumeThread = values['new-thread'] || requestedThread === undefined
+  ? undefined
+  : threadId.parse(requestedThread.replace(/^codex:\/\/threads\//i, '')).toLowerCase();
+const dir = legacy ? base : path.join(base, digest(JSON.stringify([workdir, resumeThread ?? null])));
+if (!legacy && (inside(workdir, dir) || inside(project, dir))) throw Error('--install-dir 必须放在项目与研究目录以外');
 const cfg = path.join(dir, 'bridge.json'),
   registration = path.join(dir, 'mcp-entry.json');
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-const roots = ['worker-a', 'worker-b', 'worker-c'].map((n) => path.join(dir, 'research', n));
+const roots = legacy ? ['worker-a', 'worker-b', 'worker-c'].map((n) => path.join(dir, 'research', n)) : [workdir];
 const writeNew = (file: string, obj: unknown) =>
   writeFileSync(file, JSON.stringify(obj, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 if (!existsSync(cfg)) {
-  let bin = process.argv[3];
+  let bin = positionals[1] ?? values.codex ?? previousConfig?.codex;
   if (!bin && process.platform === 'win32') {
     try {
       bin = execFileSync('where.exe', ['codex.exe'], { encoding: 'utf8', windowsHide: true })
@@ -32,23 +90,29 @@ if (!existsSync(cfg)) {
       bin = execFileSync('which', ['codex'], { encoding: 'utf8' }).trim();
     } catch {}
   }
-  for (const r of roots) mkdirSync(r, { recursive: true, mode: 0o700 });
+  if (legacy) for (const r of roots) mkdirSync(r, { recursive: true, mode: 0o700 });
   writeNew(cfg, {
     codex: bin ?? 'codex',
-    codexHome: defaultWorkerHome(),
+    codexHome: resumeThread ? desktopHome() : defaultWorkerHome(),
+    ...(!legacy ? { projectDir: project, resumeThread } : {}),
     stateDir: path.join(dir, 'state'),
     roots,
     allowWrite: false,
-    maxConcurrent: 2,
+    maxConcurrent: resumeThread ? 1 : 2,
     maxQueue: 8,
     allowGoals: false,
   });
+}
+if (!legacy) {
+  const profile = readConfig(cfg);
+  if (profile.projectDir !== project || profile.roots[0] !== workdir || profile.resumeThread !== resumeThread)
+    throw Error('现有配置与所选项目、研究目录或 Thread ID 不匹配');
 }
 const entry = {
   mcpServers: {
     'hybrid-research': {
       command: process.execPath,
-      args: [path.join(root, 'src', 'main.ts'), cfg],
+      args: [main, cfg],
       timeoutSeconds: 180,
     },
   },
@@ -56,17 +120,36 @@ const entry = {
 if (!existsSync(registration)) writeNew(registration, entry);
 else if (JSON.stringify(JSON.parse(readFileSync(registration, 'utf8'))) !== JSON.stringify(entry))
   throw Error('已有不同的注册片段，请保留后另选安装目录');
-const agy = path.join(dir, 'agy-workspace'),
-  custom = path.join(agy, '.agents'),
-  skill = path.join(custom, 'skills', 'research-orchestration');
 mkdirSync(skill, { recursive: true, mode: 0o700 });
-const localMcp = path.join(custom, 'mcp_config.json');
-if (!existsSync(localMcp)) writeNew(localMcp, entry);
-else if (JSON.stringify(JSON.parse(readFileSync(localMcp, 'utf8'))) !== JSON.stringify(entry))
-  throw Error('独立工作区已有不同 MCP 配置，请另选安装目录');
 const bundled = readFileSync(path.join(root, 'skills', 'research-orchestration', 'SKILL.md'));
-const target = path.join(skill, 'SKILL.md');
 if (!existsSync(target)) writeFileSync(target, bundled, { flag: 'wx', mode: 0o600 });
-else if (!readFileSync(target).equals(bundled))
-  throw Error('独立工作区已有不同 Skill，已保留；请选择新安装目录或手动合并');
-console.log('桥接配置 ' + cfg + '\nAGY 注册片段 ' + registration + '\n请在 AGY 中打开 ' + agy);
+else {
+  const current = readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
+  if (current !== bundled.toString().replace(/\r\n/g, '\n')) {
+    // 只自动升级与 0.1.0 分发内容完全一致的 Skill。
+    if (createHash('sha256').update(current).digest('hex') !== 'd20b3019ff307a0e4e53c377c851da9f3ef0ee01ade0592782bc97cc7b64b3a6')
+      throw Error('项目已有自定义 Skill，已保留；请手动合并');
+    const temporary = target + '.' + randomUUID() + '.tmp';
+    try {
+      writeFileSync(temporary, bundled, { flag: 'wx', mode: 0o600 });
+      renameSync(temporary, target);
+    } finally { rmSync(temporary, { force: true }); }
+  }
+}
+if (legacy && previous && !isDeepStrictEqual(previous, entry.mcpServers['hybrid-research']))
+  throw Error('已有不同 MCP 配置，请另选安装目录');
+const desired = { ...previous, ...entry.mcpServers['hybrid-research'] };
+if (!isDeepStrictEqual(previous, desired)) {
+  const merged = { ...registry, mcpServers: { ...registry.mcpServers, 'hybrid-research': desired } };
+  if (!existsSync(localMcp)) writeNew(localMcp, merged);
+  else {
+    const temporary = localMcp + '.' + randomUUID() + '.tmp';
+    try {
+      writeNew(temporary, merged);
+      if (!isDeepStrictEqual(readJson(localMcp), registry)) throw Error('MCP 配置已被修改，请重试');
+      renameSync(temporary, localMcp);
+    } finally { rmSync(temporary, { force: true }); }
+  }
+}
+console.log('桥接配置 ' + cfg + '\nAGY 工作区 ' + agy + '\n研究目录 ' + roots.join(', ') +
+  '\n会话 ' + (resumeThread ?? '独立新 Worker') + '\n生效时请在 AGY 中重启 hybrid-research。');

@@ -4,6 +4,7 @@ import { prepareWorkerHome, readConfig } from '../src/config.ts';
 import { childEnv } from '../src/protocol.ts';
 
 const config = readConfig(path.resolve(process.argv[2] ?? '.swarm/bridge.json'));
+if (config.resumeThread) throw Error('旧对话模式沿用桌面 Codex 的登录，请在原桌面账号登录');
 const home = prepareWorkerHome(config.codexHome);
 const result = spawnSync(config.codex, ['login', '-c', 'forced_login_method="chatgpt"'], {
   env: childEnv(home),

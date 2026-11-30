@@ -9,10 +9,9 @@ async function main() {
   const file = process.env.SWARM_CONFIG ?? process.argv[2];
   if (!file) throw Error('需要 SWARM_CONFIG 或配置文件路径参数，见 npm run setup');
   const c = readConfig(file);
-  const protocol = await inspectProtocol(c.codex, c.codexHome);
+  const protocol = await inspectProtocol(c.codex, c.codexHome, c.resumeThread);
   for (const method of [
-    'thread/start',
-    'thread/name/set',
+    ...(c.resumeThread ? ['thread/read', 'thread/turns/list'] : ['thread/start', 'thread/name/set']),
     'thread/resume',
     'turn/start',
     'thread/unsubscribe',
@@ -22,7 +21,7 @@ async function main() {
   ]) {
     if (!protocol.methods.has(method)) throw Error('本机协议缺少 ' + method);
   }
-  const bridge = new Bridge(c, new AppClient(c.codex, c.codexHome), protocol),
+  const bridge = new Bridge(c, new AppClient(c.codex, c.codexHome, c.resumeThread), protocol),
     server = mcp(bridge);
   let stopping: Promise<void> | undefined;
   const stop = () =>

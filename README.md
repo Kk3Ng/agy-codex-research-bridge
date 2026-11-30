@@ -4,22 +4,28 @@
 
 ## 快速开始
 
-准备好 Antigravity Desktop、Node.js 24.14 或更高版本（含 npm）及支持 App Server 的官方 Codex。在克隆的项目根目录运行以下命令。登录步骤使用官方 Codex 的 ChatGPT 登录流程，Worker 的会话保存在独立目录。
+准备好 Antigravity Desktop、Node.js 24.14 或更高版本（含 npm）及支持 App Server 的官方 Codex。在桥接仓库安装依赖，然后将桥接注册到你在 AGY 中打开的研究项目。
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
-npm run setup -- .swarm
-npm run login -- .swarm/bridge.json
-node scripts/check-install.ts .swarm
+npm run setup -- --project "<AGY 项目绝对路径>"
 ```
 
-1. 在 AGY 中把生成的 `.swarm/agy-workspace` 文件夹添加到项目。
+1. 首次新建 Worker 时，用 `npm run login -- "<安装输出的 bridge.json 路径>"` 完成官方 ChatGPT 登录。直接从研究项目目录执行 `node <桥接仓库>/scripts/setup.ts` 时可省略 `--project`。
 2. 在 **Customizations → Installed → MCP Servers** 中找到 `hybrid-research`。如果之前已连接该服务，可在它的菜单中选择 **Restart**。
 3. 在默认 Gemini 会话发送下面的指令。成功连接后，你会看到这台机器实际提供的模型和工作目录。
 
 > 使用 /research-orchestration，实际调用 codex_health。告诉我 Codex 的登录类型、可用模型、最大并发数和工作目录。这次只检查连接。
 
-默认安装创建三个只读研究目录，最多同时运行两个顶层 Worker。需要写实验文件时，在生成的 `bridge.json` 中启用 `allowWrite`，重启服务，并在委派时指定 `workspace-write`。具体步骤见[安装、注册与回滚](docs/install.md)。可以从[跨生成器图像质量评估示例](examples/aigc-iqa.md)开始。
+默认在 AGY 项目根目录工作，新 Worker 的聊天保存在独立历史目录。安装时可分别选择工作目录与会话。
+
+| 需要的行为 | 在 setup 命令后添加 |
+|---|---|
+| 指定另一个已有研究目录 | `--workdir "<目录>"` |
+| 让 AGY 继续某个本机 Codex 桌面对话 | `--resume-thread "codex://threads/<UUID>"` |
+| 切回独立 Worker 模式 | `--new-thread` |
+
+旧对话模式沿用桌面账号。后续任务追加在同一 Thread，原对话保留标题。两个选项可组合，切换前先结束在跑的任务，重启该 MCP 后检查 `codex_health.defaultCwd` 和 `resumeThread`。默认只读，写入实验文件需在该配置启用 `allowWrite` 并使用 `workspace-write`。详见[安装、注册与回滚](docs/install.md)和[跨生成器图像质量评估示例](examples/aigc-iqa.md)。
 
 ## 已验证的边界
 

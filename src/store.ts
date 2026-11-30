@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { redact } from './config.ts';
 
 export type Worker = {
@@ -33,13 +35,26 @@ export const finished = ['completed', 'interrupted', 'failed'];
 export class Store {
   db: DatabaseSync;
   private lock: DatabaseSync;
-  constructor(dir: string, codexHome: string) {
+  private threadLock?: DatabaseSync;
+  constructor(dir: string, codexHome: string, resumeThread?: string) {
     this.lock = new DatabaseSync(path.join(dir, 'owner.sqlite'));
     try {
       this.lock.exec('BEGIN EXCLUSIVE');
     } catch {
       this.lock.close();
       throw Error('该状态目录已有桥接实例');
+    }
+    if (resumeThread) {
+      // 同一用户的不同 AGY 项目也可能选中同一条旧对话，SQLite 锁随进程退出释放。
+      const key = createHash('sha256').update(JSON.stringify([codexHome, resumeThread])).digest('hex');
+      try {
+        this.threadLock = new DatabaseSync(path.join(tmpdir(), 'agy-codex-' + key + '.sqlite'));
+        this.threadLock.exec('BEGIN EXCLUSIVE');
+      } catch {
+        this.threadLock?.close();
+        this.lock.close();
+        throw Error('旧对话已由其他桥接实例接管，或无法取得会话锁');
+      }
     }
     this.db = new DatabaseSync(path.join(dir, 'swarm.sqlite'));
     this.db.exec(
@@ -59,9 +74,12 @@ export class Store {
       ].join(';'),
     );
     const bound = this.db.prepare("SELECT value FROM meta WHERE key='codexHome'").get()?.value;
+    const oldTarget = this.db.prepare("SELECT value FROM meta WHERE key='resumeThread'").get()?.value;
     if (
       this.db.prepare('SELECT 1 FROM workers LIMIT 1').get() &&
-      (typeof bound !== 'string' || path.relative(bound, codexHome) !== '')
+      (typeof bound !== 'string' || path.relative(bound, codexHome) !== '' ||
+       (oldTarget ?? '') !== (resumeThread ?? '') ||
+       (resumeThread && this.db.prepare('SELECT 1 FROM workers WHERE thread<>? LIMIT 1').get(resumeThread)))
     ) {
       this.close();
       throw Error(
@@ -69,6 +87,7 @@ export class Store {
       );
     }
     this.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('codexHome',?)").run(codexHome);
+    this.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('resumeThread',?)").run(resumeThread ?? '');
     this.db.exec("UPDATE tasks SET state='uncertain' WHERE state IN ('starting','running','stopping')");
     this.db.exec("UPDATE tasks SET state='queued' WHERE state='preparing'");
     this.db.exec("UPDATE approvals SET decision='decline' WHERE decision IS NULL");
@@ -121,5 +140,6 @@ export class Store {
   close() {
     this.db.close();
     this.lock.close();
+    this.threadLock?.close();
   }
 }

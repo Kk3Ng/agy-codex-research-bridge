@@ -47,15 +47,15 @@ export function mcp(bridge: Bridge) {
   );
   register(
     'codex_create_worker',
-    '按稳定名称创建原生 Thread。相同参数可重试。模型和 effort 必须来自 health。',
+    '按稳定名称建立 Worker，默认使用项目工作目录。有 resumeThread 时接续该原 Thread。模型和 effort 来自 health。',
     {
       worker: name,
-      cwd: text,
+      cwd: text.optional(),
       model: text,
       effort: text,
       mode: z.enum(['read-only', 'workspace-write']).default('read-only'),
     },
-    (v) => bridge.create(v.worker, v.cwd, v.model, v.effort, v.mode),
+    (v) => bridge.create(v.worker, v.cwd ?? bridge.config.roots[0], v.model, v.effort, v.mode),
   );
   register(
     'codex_worker',
@@ -125,7 +125,7 @@ export function mcp(bridge: Bridge) {
     },
     (v) => bridge.usage(v.resumeQueue),
   );
-  if (['set', 'get', 'clear'].every((a) => bridge.proto.methods.has('thread/goal/' + a)))
+  if (!bridge.config.resumeThread && ['set', 'get', 'clear'].every((a) => bridge.proto.methods.has('thread/goal/' + a)))
     register(
       'codex_goal',
       '使用原生线程 Goal。仅在用户明确要求、部署启用且有预算时设置。读取和清除无需新建目标。',

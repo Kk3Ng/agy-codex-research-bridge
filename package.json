@@ -11,7 +11,7 @@
     "start": "node src/main.ts",
     "setup": "node scripts/setup.ts",
     "login": "node scripts/login.ts",
-    "test": "vitest run",
+    "test": "vitest run --dir tests",
     "check": "tsc --noEmit",
     "probe": "node scripts/probe.ts",
     "compare": "node scripts/compare.ts"

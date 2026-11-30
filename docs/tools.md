@@ -1,11 +1,11 @@
 # MCP 接口
 
-所有调用通过本地 stdio；成功值为 MCP 文本内容中的 JSON。校验或原生错误返回 isError。交付版本在受检 Codex 上暴露 9 个工具。Worker 名称为最多 64 位的字母、数字、点、下划线或连字符，首字符为字母或数字。所有 ID 均从调用结果获得。
+所有调用通过本地 stdio，成功值为 MCP 文本内容中的 JSON。校验或原生错误返回 isError。默认模式在受检 Codex 上暴露 9 个工具，旧对话模式提供其中 8 个，原生 Goal 由桌面操作者管理。Worker 名称为最多 64 位的字母、数字、点、下划线或连字符，首字符为字母或数字。
 
 | 工具 | 参数 | 返回与语义 |
 |---|---|---|
-| codex_health | 无 | CLI 版本、App Server PID、账号类型、模型及其 effort、协议方法、目录、预算和暂停原因 |
-| codex_create_worker | worker, cwd, model, effort, mode? | 只接受真实白名单目录与运行时目录中的模型；mode 默认为 read-only。相同名称和参数可复用，配置冲突会报错 |
+| codex_health | 无 | 版本、账号、模型、目录与资源限制。defaultCwd 是创建 Worker 时的默认目录，resumeThread 是配置限定的旧 Thread ID，独立模式返回 null |
+| codex_create_worker | worker, cwd?, model, effort, mode? | 省略 cwd 时使用 defaultCwd，mode 默认 read-only。旧对话模式会绑定指定 ID，只允许一个 Worker 名称。调用方无法通过 MCP 任意选择桌面历史。相同名称和参数可重试 |
 | codex_worker | action, worker? | list 列 Worker；get 含配置和最近 20 项任务；resume 精确恢复并对账；close 退订。除 list 外需要 worker |
 | codex_submit | assignments 数组 | 每项含 worker、key、prompt，可选 timeoutSeconds。整个批次原子入库，返回各任务 ID，允许异步派发；每个 Worker 内 FIFO |
 | codex_wait | tasks, ms? | 等到任一任务终态、未知或需审批；返回全部请求任务的状态。默认 15000 ms，范围 0–30000。ms=0 立即查询。取消等待不会取消任务 |

@@ -43,7 +43,7 @@ export class Bridge {
     this.config = c;
     this.app = app;
     this.proto = proto;
-    this.store = new Store(c.stateDir, c.codexHome);
+    this.store = new Store(c.stateDir, c.codexHome, c.resumeThread);
     this.wake.setMaxListeners(0);
     if (c.humanApprovalSeconds) app.approval = (name, p) => this.approve(name, p);
     app.on('notice', (name, p) => this.notice(name, p));
@@ -144,6 +144,8 @@ export class Bridge {
       auth,
       models: auth.type === 'chatgpt' ? await catalog(this.app) : [],
       roots: this.config.roots,
+      defaultCwd: this.config.roots[0],
+      resumeThread: this.config.resumeThread ?? null,
       capabilities: Object.fromEntries(
         [
           'thread/start',
@@ -169,7 +171,8 @@ export class Bridge {
   private async checkAuth() {
     if ((await account(this.app)).type !== 'chatgpt')
       throw new Precondition(
-        'Worker 独立目录需要 ChatGPT 登录。请在项目目录运行 npm run login -- <bridge.json路径>',
+        this.config.resumeThread ? '请先在原 Codex 桌面账号中登录 ChatGPT' :
+          'Worker 独立目录需要 ChatGPT 登录。请在项目目录运行 npm run login -- <bridge.json路径>',
       );
   }
   private validate(w: Pick<Worker, 'cwd' | 'mode'>) {
@@ -181,7 +184,7 @@ export class Bridge {
     if (w.mode !== 'workspace-write' && w.mode !== 'read-only') throw new Precondition('未知沙箱配置');
   }
   private get nativeGoals() {
-    return this.config.allowGoals && !this.config.maxTasks && !this.config.maxTaskSeconds;
+    return !this.config.resumeThread && this.config.allowGoals && !this.config.maxTasks && !this.config.maxTaskSeconds;
   }
   private isolation(w: Pick<Worker, 'id' | 'cwd' | 'mode'>) {
     if (
@@ -216,13 +219,22 @@ export class Bridge {
       await this.checkAuth();
       const m = (await catalog(this.app)).find((v) => v.model === model);
       if (!m?.efforts.includes(effort)) throw Error('模型或 effort 不可用；请查看 codex_health 的模型目录');
-      const r = await this.app.call('thread/start', threadParams(w, this.nativeGoals));
+      const target = this.config.resumeThread;
+      if (target) {
+        if (this.store.workers().some((v) => v.thread === target))
+          throw Error('指定旧对话已绑定 Worker，请沿用原 Worker 名称');
+        await this.requireIdle(target);
+      }
+      const params = threadParams(w, this.nativeGoals);
+      const r = target
+        ? await this.app.call('thread/resume', { ...params, threadId: target, excludeTurns: true })
+        : await this.app.call('thread/start', params);
       try {
-        verifyThread(this.config, w, r);
+        verifyThread(this.config, w, r, target);
         // 当前版本的空 Thread 在首次命名后即可落盘，无需花费一次模型调用。
-        await this.app.call('thread/name/set', { threadId: r.thread.id, name: 'Research · ' + id });
+        if (!target) await this.app.call('thread/name/set', { threadId: r.thread.id, name: 'Research · ' + id });
       } catch (e) {
-        await this.app.call('thread/unsubscribe', { threadId: r.thread.id });
+        await this.app.call('thread/unsubscribe', { threadId: target ?? r.thread.id });
         throw e;
       }
       this.store.db
@@ -231,6 +243,17 @@ export class Bridge {
       this.loaded.add(id);
       return this.store.worker(id);
     });
+  }
+  private async requireIdle(threadId: string) {
+    const { thread } = await this.app.call('thread/read', { threadId, includeTurns: false });
+    if (thread?.id !== threadId || thread.ephemeral || !['idle', 'notLoaded'].includes(thread.status?.type))
+      throw new Precondition('旧对话不存在、正在运行或状态无法确认');
+    // 独立 App Server 的 notLoaded 只代表本进程。再检查持久历史的末轮。
+    const { data } = await this.app.call('thread/turns/list', {
+      threadId, sortDirection: 'desc', limit: 1, itemsView: 'notLoaded',
+    });
+    if (!Array.isArray(data) || (data.length && !finished.includes(data[0].status)))
+      throw new Precondition('旧对话的上一轮尚未结束或状态无法确认');
   }
   private async load(w: Worker) {
     this.validate(w);
@@ -275,6 +298,8 @@ export class Bridge {
         }
       } else {
         await this.checkAuth();
+        if (this.config.resumeThread && !this.store.active().some((t) => t.worker === w.id))
+          await this.requireIdle(w.thread);
         await this.load(w);
         this.store.db.prepare('UPDATE workers SET closed=0 WHERE id=?').run(w.id);
         await this.reconcile(w.id);
@@ -376,6 +401,7 @@ export class Bridge {
         this.store.pause('官方额度已达上限');
         throw new Precondition('官方额度已达上限');
       }
+      if (this.config.resumeThread) await this.requireIdle(this.config.resumeThread);
       await this.serial(() => this.load(w));
       const current = this.store.task(id);
       if (current.timeout && current.started && Date.now() - current.started >= current.timeout * 1000) {
@@ -543,6 +569,7 @@ export class Bridge {
       | undefined;
     if (!w) return;
     if (name === 'thread/goal/updated' || name === 'thread/goal/cleared') {
+      if (this.config.resumeThread) return;
       const reserve = name.endsWith('updated') && p.goal?.status === 'active' ? 1 : 0;
       this.store.db.prepare('UPDATE workers SET goalSlot=? WHERE id=?').run(reserve, w.id);
       this.pump();
@@ -787,6 +814,7 @@ export class Bridge {
   }
   goal(action: string, id: string, objective?: string, tokenBudget?: number) {
     return this.serial(async () => {
+      if (this.config.resumeThread) throw Error('旧对话模式不管理原生 Goal');
       const w = this.store.worker(id),
         method = 'thread/goal/' + action;
       if (!this.proto.methods.has(method)) throw Error('本机公开协议未提供 ' + method);

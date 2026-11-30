@@ -18,7 +18,7 @@ export class RpcError extends Error {
     this.code = code;
   }
 }
-export function childEnv(codexHome = defaultWorkerHome()) {
+export function childEnv(codexHome = defaultWorkerHome(), resumeThread?: string) {
   // 与独立 MCP 宿主一致。桌面进程的临时会话、包身份和模型密钥不属于新进程。
   const env = getDefaultEnvironment();
   for (const key of [
@@ -42,15 +42,16 @@ export function childEnv(codexHome = defaultWorkerHome()) {
   }
   env.PATH = [path.dirname(process.execPath), env.PATH ?? ''].join(path.delimiter);
   env.CODEX_HOME = codexHome;
-  env.CODEX_SQLITE_HOME = codexHome;
+  if (!resumeThread) env.CODEX_SQLITE_HOME = codexHome;
+  else if (process.env.CODEX_SQLITE_HOME) env.CODEX_SQLITE_HOME = process.env.CODEX_SQLITE_HOME;
   env.CUDA_VISIBLE_DEVICES = '-1';
   env.HIP_VISIBLE_DEVICES = '-1';
   return env;
 }
-export async function inspectProtocol(bin: string, codexHome = defaultWorkerHome()) {
-  const home = prepareWorkerHome(codexHome);
+export async function inspectProtocol(bin: string, codexHome = defaultWorkerHome(), resumeThread?: string) {
+  const home = prepareWorkerHome(codexHome, resumeThread);
   const dir = await mkdtemp(path.join(tmpdir(), 'hybrid-codex-schema-'));
-  const opts = { windowsHide: true, timeout: 30000, env: childEnv(home) };
+  const opts = { windowsHide: true, timeout: 30000, env: childEnv(home, resumeThread) };
   try {
     const version = (await execute(bin, ['--version'], opts)).stdout.trim();
     await execute(bin, ['app-server', 'generate-json-schema', '--out', dir], opts);
@@ -68,6 +69,7 @@ export type Protocol = Awaited<ReturnType<typeof inspectProtocol>>;
 export class AppClient extends EventEmitter {
   binary: string;
   readonly codexHome: string;
+  readonly resumeThread?: string;
   child?: ChildProcessWithoutNullStreams;
   ready?: Promise<Wire>;
   private serial = 0;
@@ -78,17 +80,18 @@ export class AppClient extends EventEmitter {
   private closing = false;
   private exited?: Promise<void>;
   approval?: (method: string, params: Wire) => Promise<'accept' | 'decline'>;
-  constructor(binary: string, codexHome = defaultWorkerHome()) {
+  constructor(binary: string, codexHome = defaultWorkerHome(), resumeThread?: string) {
     super();
     this.binary = binary;
     this.codexHome = codexHome;
+    this.resumeThread = resumeThread;
   }
   connect() {
     if (this.closing) throw Error('服务正在关闭');
     return (this.ready ??= this.start());
   }
   private async start() {
-    const home = prepareWorkerHome(this.codexHome);
+    const home = prepareWorkerHome(this.codexHome, this.resumeThread);
     const child = spawn(
       this.binary,
       [
@@ -99,10 +102,11 @@ export class AppClient extends EventEmitter {
         'model_provider="openai"',
         '-c',
         'forced_login_method="chatgpt"',
-        '-c',
-        'sqlite_home=' + JSON.stringify(home),
+        ...(this.resumeThread
+          ? ['-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false']
+          : ['-c', 'sqlite_home=' + JSON.stringify(home)]),
       ],
-      { stdio: 'pipe', windowsHide: true, env: childEnv(home) },
+      { stdio: 'pipe', windowsHide: true, env: childEnv(home, this.resumeThread) },
     );
     this.child = child;
     let diagnostic = '';
@@ -157,6 +161,12 @@ export class AppClient extends EventEmitter {
     this.child.stdin.write(JSON.stringify(body) + '\n');
   }
   request(method: string, params: Wire = {}): Promise<Wire> {
+    if (this.resumeThread && /^(thread|turn)\//.test(method) &&
+        (params.threadId !== this.resumeThread ||
+         !['thread/read', 'thread/resume', 'thread/unsubscribe', 'thread/turns/list',
+           'turn/start', 'turn/steer', 'turn/interrupt'].includes(method))) {
+      throw Error('旧对话模式只允许操作配置中指定的 Thread');
+    }
     const id = ++this.serial;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

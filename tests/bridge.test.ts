@@ -142,6 +142,47 @@ describe('调度及原生会话', () => {
     expect(() => new Bridge(cfg, new Fake(), proto)).toThrow('已有');
     expect(app.calls.some((x) => x.name === 'turn/start')).toBe(false);
   });
+  it('指定旧对话时只恢复原 ID，跨重启仍向同一对话提交，绝不新建或改名', async () => {
+    const target = randomUUID();
+    await b.stop();
+    cfg.resumeThread = target;
+    app.history.set(target, []);
+    const nativeCall = app.call.bind(app);
+    let idle = false;
+    vi.spyOn(app, 'call').mockImplementation(async (method, params = {}) => {
+      if (method === 'thread/read') return { thread: { id: params.threadId, status: { type: idle ? 'notLoaded' : 'active' } } };
+      return nativeCall(method, params);
+    });
+    b = new Bridge(cfg, app, proto);
+    await expect(create()).rejects.toThrow('状态');
+    idle = true;
+    app.history.get(target)!.push({ id: 'original', status: 'inProgress', items: [] });
+    await expect(create()).rejects.toThrow('上一轮');
+    app.history.get(target)![0].status = 'completed';
+    expect((await create()).thread).toBe(target);
+    await expect(b.create('other', cfg.roots[0], 'fixture', 'high', 'read-only')).rejects.toThrow('已绑定');
+    await b.stop();
+    b = new Bridge(cfg, app, proto);
+    const result = await running(submit().id);
+    expect(result.thread).toBe(target);
+    expect(app.history.get(target)!.map((t) => t.id)).toEqual(['original', result.turn]);
+    expect(app.calls.filter((c) => c.name === 'thread/resume').every((c) => c.p.threadId === target)).toBe(true);
+    expect(app.calls.some((c) => ['thread/start', 'thread/name/set'].includes(c.name))).toBe(false);
+    const secondState = path.join(dir, 'other-state');
+    mkdirSync(secondState);
+    expect(() => new Bridge({ ...cfg, stateDir: secondState }, app, proto)).toThrow('会话锁');
+    await b.stop();
+    expect(() => new Bridge({ ...cfg, resumeThread: randomUUID() }, app, proto)).toThrow('新的 stateDir');
+    b = new Bridge(cfg, app, proto);
+  });
+  it('旧 Thread 缺失或请求指向其他会话时拒绝操作', async () => {
+    cfg.resumeThread = randomUUID();
+    await expect(create()).rejects.toThrow();
+    expect(app.calls.some((c) => c.name === 'thread/start')).toBe(false);
+    const client = new AppClient('unused', cfg.codexHome, cfg.resumeThread);
+    expect(() => client.request('thread/start', {})).toThrow('旧对话模式');
+    expect(() => client.request('thread/resume', { threadId: randomUUID() })).toThrow('旧对话模式');
+  });
   it('派发前网络中断仅重做预检，单个任务只发送一次', async () => {
     await create();
     vi.spyOn(app, 'call').mockRejectedValueOnce(Error('ECONNRESET'));
@@ -387,11 +428,11 @@ describe('调度及原生会话', () => {
       const call = (name: string, args: Wire) => client.callTool({ name, arguments: args });
       const created = await call('codex_create_worker', {
         worker: 'a',
-        cwd: cfg.roots[0],
         model: 'fixture',
         effort: 'high',
       });
       expect(created.isError).toBeFalsy();
+      expect(JSON.parse((created.content as { text: string }[])[0].text).cwd).toBe(cfg.roots[0]);
       app.early = true;
       const submitted = await call('codex_submit', {
         assignments: [{ worker: 'a', key: '1', prompt: 'research' }],
