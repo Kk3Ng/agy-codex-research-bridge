@@ -27,10 +27,11 @@ npm run setup -- --project "<AGY 项目绝对路径>"
 | 授权在研究目录写入实验文件 | `--allow-write` |
 | 允许写入并可选择 Codex 的“帮我批准” | `--allow-write --allow-auto-review` |
 | 允许 Worker 使用宿主可见的 CUDA/HIP 设备 | `--allow-gpu` |
+| 允许以后直接在 AGY 聊天里开关 GPU；启动时沿用原设置 | `--allow-gpu-control` |
 
 旧对话模式沿用桌面账号。后续任务追加在同一 Thread，原对话保留标题。两个选项可组合，切换前先结束在跑的任务，重启该 MCP 后检查 `codex_health.defaultCwd` 和 `resumeThread`。默认只读，写入实验文件需在该配置启用 `allowWrite` 并使用 `workspace-write`。详见[安装、注册与回滚](docs/install.md)和[跨生成器图像质量评估示例](examples/aigc-iqa.md)。
 
-同一 Worker 跑完一轮后，可直接告诉 AGY「调用 codex_worker configure，把这个 Worker 的 effort 改为 xhigh」。同一接口也可更换模型和读写模式；原 Thread ID 与工作目录继续使用。[工具参数](docs/tools.md)
+直接告诉 AGY「这轮照常跑，下一轮把思考强度调到 xhigh」或「打开项目 GPU，新任务默认限时 20 分钟」。忙碌时桥接会记住请求，沿用原 Thread。GPU 在本项目的活动执行结束后切换，此过程保持 MCP 连接。[工具参数](docs/tools.md)
 
 ## 已验证的边界
 

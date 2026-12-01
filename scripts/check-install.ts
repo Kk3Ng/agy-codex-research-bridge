@@ -40,6 +40,7 @@ try {
         allowWrite: health.allowWrite,
         allowAutoReview: health.allowAutoReview,
         allowGpu: health.allowGpu,
+        runtime: health.runtime,
         resumeThread: health.resumeThread,
         modelCount: health.models.length,
       },

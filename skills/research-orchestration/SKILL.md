@@ -11,7 +11,9 @@ description: 在用户主动发起的科研任务中，提出可证伪假设，�
 
 创建 Worker 时可省略 cwd。若 health 返回预期的 resumeThread，先查已有 Worker，首次绑定使用 codex_create_worker。独立复验可用保留的划分或种子。需要另一条会话时由操作者选择新会话模式。
 
-用户要求切换模型、思考强度或读写模式时，在上一轮和排队任务结束后对原 Worker 调用 `codex_worker` 的 `configure`，只传需要修改的字段。核对返回的 Thread ID 和设置，再提交下一轮。项目写入与 GPU 可见性分别通过 `codex_health.allowWrite` 和 `allowGpu` 查看。
+用户要求切换模型、思考强度或权限时，直接对原 Worker 调用 `codex_worker` 的 `configure`，传 `when: "next-turn"` 和需要修改的字段。空闲时直接生效；正在执行时向用户报告当前值和 pendingSettings，下一次派发自动应用。沿用返回的 Thread ID。
+
+用户要求开关 GPU、调整并发、队列或默认时限时，直接用 `codex_settings`，传当前项目路径 expectedProject 和所需 changes。GPU 开关是 gpuEnabled，等共享子进程空闲后生效。读回 gpuPending 和 requestedGpu，说明当前状态。GPU 可见性与启动训练的授权分别确认。默认时限 defaultTaskSeconds 以秒计；已有任务保留提交时的时限。项目授权上限见 limits。
 
 用户选择“帮我批准”时，先检查本项目的 `allowWrite` 和 `allowAutoReview`，再对原 Worker 设置 `mode: "workspace-write"` 和 `approvalsReviewer: "auto_review"`。Codex 原生审查器处理符合条件的请求。切回只读只需设置 `mode: "read-only"`。若只想改回人工审批且保留写入，可单独设置 `approvalsReviewer: "user"`。
 

@@ -114,6 +114,7 @@ beforeEach(() => {
     allowWrite: true,
     allowAutoReview: false,
     allowGpu: false,
+    allowGpuControl: false,
     maxConcurrent: 2,
     maxQueue: 4,
     allowGoals: true,
@@ -212,6 +213,61 @@ describe('调度及原生会话', () => {
     expect(await b.worker('resume', 'a')).toMatchObject({ closed: 0, thread: w.thread, ...desired, mode: 'read-only' });
     expect(app.settings.get(w.thread)?.sandbox.type).toBe('readOnly');
     expect(app.calls.filter((c) => c.name === 'thread/start')).toHaveLength(1);
+  });
+  it('运行中连续预约更改并跨重启保存，下一次派发在同一线程应用全部设置', async () => {
+    const w = await create();
+    const first = await running(submit().id);
+    await b.configure('a', { effort: 'xhigh' }, 'next-turn');
+    await b.configure('a', { mode: 'workspace-write' }, 'next-turn');
+    expect(await b.worker('get', 'a')).toMatchObject({ effort: 'high', mode: 'read-only',
+      pendingSettings: { effort: 'xhigh', mode: 'workspace-write' } });
+    expect(app.calls.some(c => c.name === 'thread/unsubscribe')).toBe(false);
+    app.end(w.thread, first.turn!, 'done');
+    await b.stop();
+    b = new Bridge(cfg, app, proto);
+    await running(submit('a', 'next').id);
+    expect(app.calls.filter(c => c.name === 'turn/start').at(-1)?.p).toMatchObject({
+      threadId: w.thread, effort: 'xhigh', sandboxPolicy: { type: 'workspaceWrite' } });
+    expect(await b.worker('get', 'a')).toMatchObject({ pendingSettings: null, effort: 'xhigh' });
+  });
+  it('GPU 在共享进程的任务结束后切换，排队任务使用新设置，并支持取消和恢复', async () => {
+    cfg.allowGpuControl = true;
+    const a = await create(), peer = await create('b');
+    const one = await running(submit().id), two = await running(submit('b').id);
+    const queued = submit('a', 'second').id;
+    const change = vi.spyOn(app, 'changeGpu');
+    expect(await b.projectSettings({ gpuEnabled: true })).toMatchObject({ gpuEnabled: false, gpuPending: true });
+    expect(await b.projectSettings({ gpuEnabled: false })).toMatchObject({ gpuPending: false });
+    await b.projectSettings({ gpuEnabled: true, maxConcurrent: 1 });
+    app.end(a.thread, one.turn!, 'ok');
+    expect(change).not.toHaveBeenCalled();
+    expect(b.status(queued).state).toBe('queued');
+    app.end(peer.thread, two.turn!, 'ok');
+    await running(queued);
+    expect(change).toHaveBeenCalledOnce();
+    expect(await b.projectSettings()).toMatchObject({ gpuEnabled: true, gpuPending: false });
+    await b.stop();
+    b = new Bridge(cfg, app, proto);
+    expect(await b.projectSettings()).toMatchObject({ gpuEnabled: true, maxConcurrent: 1 });
+    await b.stop();
+    cfg.allowGpuControl = false;
+    b = new Bridge(cfg, app, proto);
+    expect(await b.projectSettings()).toMatchObject({ gpuEnabled: false });
+    await expect(b.projectSettings({ gpuEnabled: true })).rejects.toThrow('授权');
+  });
+  it('参数更新原子检查部署上限，默认时限只作用于后续提交，允许清除默认值', async () => {
+    await create();
+    cfg.maxTaskSeconds = 180;
+    await b.projectSettings({ defaultTaskSeconds: 120, maxQueue: 2 });
+    await expect(b.projectSettings({ defaultTaskSeconds: 30, maxQueue: cfg.maxQueue + 1 })).rejects.toThrow('上限');
+    await expect(b.projectSettings({ maxConcurrent: cfg.maxConcurrent + 1 })).rejects.toThrow('上限');
+    const first = submit().id;
+    await b.projectSettings({ defaultTaskSeconds: 60 });
+    const next = submit('a', 'next').id;
+    expect(b.store.task(first).timeout).toBe(120);
+    expect(b.store.task(next).timeout).toBe(60);
+    expect(await b.projectSettings({ defaultTaskSeconds: null })).toMatchObject({ defaultTaskSeconds: 180 });
+    await expect(b.projectSettings({ defaultTaskSeconds: 181 })).rejects.toThrow('上限');
   });
   it('改配核对项目授权、目录冲突和原生返回，失败后仍使用之前的设置', async () => {
     const w = await create();
@@ -607,11 +663,16 @@ describe('调度及原生会话', () => {
     try {
       await server.connect(serverTransport);
       await client.connect(clientTransport);
-      expect((await client.listTools()).tools).toHaveLength(9);
+      expect((await client.listTools()).tools).toHaveLength(10);
       const call = (name: string, args: Wire) => client.callTool({ name, arguments: args });
       cfg.projectDir = cfg.roots[1];
       expect((await call('codex_health', { expectedProject: cfg.roots[0] })).isError).toBe(true);
       expect(app.calls).toHaveLength(0);
+      expect((await call('codex_settings', { expectedProject: cfg.roots[0], changes: { maxQueue: 1 } })).isError).toBe(true);
+      expect((await b.projectSettings()).maxQueue).toBe(cfg.maxQueue);
+      expect((await call('codex_settings', { changes: { gpuEnabled: true } })).isError).toBe(true);
+      expect((await call('codex_settings', { changes: { maxQueue: 1, defaultTaskSeconds: 60 } })).isError).toBeFalsy();
+      expect((await call('codex_settings', { changes: { roots: [] } })).isError).toBe(true);
       const health = await call('codex_health', { expectedProject: cfg.projectDir });
       expect(JSON.parse((health.content as { text: string }[])[0].text))
         .toMatchObject({ projectDir: cfg.projectDir, defaultCwd: cfg.roots[0] });

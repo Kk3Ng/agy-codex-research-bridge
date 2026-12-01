@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { AppClient, RpcError, type Protocol, type Wire } from './protocol.ts';
-import { checkedPath, overlaps, message, redact, workspace, type ApprovalsReviewer, type Config } from './config.ts';
+import { checkedPath, overlaps, message, redact, runtimeChanges, workspace, type ApprovalsReviewer, type Config, type RuntimeChanges } from './config.ts';
 import {
   account,
   catalog,
@@ -15,7 +15,7 @@ import {
   turns,
   verifyThread,
 } from './native.ts';
-import { finished, Store, type Worker, type Task } from './store.ts';
+import { finished, Store, type Worker, type WorkerSettings, type Task } from './store.ts';
 
 export type Assignment = { worker: string; key: string; prompt: string; timeoutSeconds?: number };
 const quotaError =
@@ -40,11 +40,21 @@ export class Bridge {
   private recoveryPass = 0;
   private approving = new Map<string, () => void>();
   private closing = false;
+  private overrides: RuntimeChanges = {};
+  private gpuSwitchQueued = false;
+  private gpuProblem: string | null = null;
   constructor(c: Config, app: AppClient, proto: Protocol) {
     this.config = c;
     this.app = app;
     this.proto = proto;
     this.store = new Store(c.stateDir, c.codexHome, c.resumeThread);
+    const saved = this.store.db.prepare("SELECT value FROM meta WHERE key='runtimeSettings'").get();
+    if (saved) this.overrides = runtimeChanges.parse(JSON.parse(String(saved.value)));
+    if (!c.allowGpuControl && this.overrides.gpuEnabled !== undefined) {
+      delete this.overrides.gpuEnabled;
+      this.store.db.prepare("UPDATE meta SET value=? WHERE key='runtimeSettings'").run(JSON.stringify(this.overrides));
+    }
+    this.app.allowGpu = this.requestedGpu;
     this.wake.setMaxListeners(0);
     if (c.humanApprovalSeconds) app.approval = (name, p) => this.approve(name, p);
     app.on('notice', (name, p) => this.notice(name, p));
@@ -140,10 +150,60 @@ export class Bridge {
     this.store.pause(reason);
     this.wake.emit('change');
   }
-  async health(expectedProject?: string) {
+  private get requestedGpu() {
+    return this.config.allowGpuControl ? this.overrides.gpuEnabled ?? this.config.allowGpu : this.config.allowGpu;
+  }
+  private get concurrency() { return Math.min(this.overrides.maxConcurrent ?? Infinity, this.config.maxConcurrent); }
+  private get queueLimit() { return Math.min(this.overrides.maxQueue ?? Infinity, this.config.maxQueue); }
+  private runtimeSettings() {
+    const defaultSeconds = this.overrides.defaultTaskSeconds ?? this.config.maxTaskSeconds;
+    return {
+      gpuEnabled: this.app.allowGpu, requestedGpu: this.requestedGpu,
+      gpuPending: this.app.allowGpu !== this.requestedGpu, gpuProblem: this.gpuProblem,
+      maxConcurrent: this.concurrency, maxQueue: this.queueLimit,
+      defaultTaskSeconds: defaultSeconds === undefined ? null : Math.min(defaultSeconds, this.config.maxTaskSeconds ?? Infinity),
+      limits: { allowGpuControl: this.config.allowGpuControl, maxConcurrent: this.config.maxConcurrent,
+        maxQueue: this.config.maxQueue, maxTaskSeconds: this.config.maxTaskSeconds ?? null },
+    };
+  }
+  private canSwitchGpu() {
+    return !this.store.active().length && !this.store.workers().some(w => w.goalSlot);
+  }
+  private async applyGpuIfIdle() {
+    if (this.closing || this.requestedGpu === this.app.allowGpu || !this.canSwitchGpu()) return;
+    try {
+      await this.app.changeGpu(this.requestedGpu);
+    } catch (e) {
+      this.gpuProblem = message(e);
+    }
+  }
+  projectSettings(changes?: RuntimeChanges, expectedProject?: string) {
+    return this.serial(async () => {
+      this.checkProject(expectedProject);
+      if (!changes) return this.runtimeSettings();
+      const patch = runtimeChanges.parse(changes);
+      if (!Object.keys(patch).length) throw Error('请指定至少一项运行参数');
+      if (patch.gpuEnabled !== undefined && !this.config.allowGpuControl)
+        throw Error('此项目未授权 AGY 切换 GPU');
+      if ((patch.maxConcurrent ?? 0) > this.config.maxConcurrent || (patch.maxQueue ?? 0) > this.config.maxQueue ||
+          (patch.defaultTaskSeconds ?? 0) > (this.config.maxTaskSeconds ?? Infinity))
+        throw Error('运行参数超过本项目授权上限，请查看 limits');
+      const next = { ...this.overrides, ...patch };
+      this.store.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('runtimeSettings',?)").run(JSON.stringify(next));
+      this.overrides = next;
+      this.gpuProblem = null;
+      await this.applyGpuIfIdle();
+      this.pump();
+      return this.runtimeSettings();
+    });
+  }
+  private checkProject(expectedProject?: string) {
     if (expectedProject && (!path.isAbsolute(expectedProject) || !this.config.projectDir ||
         path.relative(this.config.projectDir, realpathSync.native(expectedProject)) !== ''))
       throw Error('此 MCP 与当前 AGY 项目不匹配，请选择安装命令输出的项目专属服务');
+  }
+  async health(expectedProject?: string) {
+    this.checkProject(expectedProject);
     const auth = await account(this.app);
     return {
       version: this.proto.version,
@@ -172,9 +232,10 @@ export class Bridge {
       goalsEnabled: this.nativeGoals,
       allowWrite: this.config.allowWrite,
       allowAutoReview: this.config.allowAutoReview,
-      allowGpu: this.config.allowGpu,
-      maxConcurrent: this.config.maxConcurrent,
-      maxQueue: this.config.maxQueue,
+      allowGpu: this.app.allowGpu,
+      runtime: this.runtimeSettings(),
+      maxConcurrent: this.concurrency,
+      maxQueue: this.queueLimit,
       maxTasks: this.config.maxTasks,
       paused: this.store.paused(),
     };
@@ -296,46 +357,66 @@ export class Bridge {
     }
     this.loaded.add(w.id);
   }
-  configure(id: string, changes: Partial<Pick<Worker, 'model' | 'effort' | 'mode' | 'approvalsReviewer'>>) {
+  private async applyWorkerSettings(w: Worker, settings: WorkerSettings) {
+    const next = { ...w, ...settings };
+    this.validate(next);
+    if (!w.closed) {
+      this.isolation(next);
+      if (this.config.resumeThread) await this.requireIdle(w.thread);
+      // 原生会话已加载时，须先退订才能让 resume 使用新参数。
+      if (this.loaded.has(w.id)) {
+        await this.app.call('thread/unsubscribe', { threadId: w.thread });
+        this.loaded.delete(w.id);
+      }
+      await this.load(next);
+    }
+    try {
+      this.store.tx(() => {
+        this.store.db.prepare('UPDATE workers SET model=?,effort=?,mode=?,approvalsReviewer=? WHERE id=?')
+          .run(next.model, next.effort, next.mode, next.approvalsReviewer, w.id);
+        this.store.db.prepare('DELETE FROM pending_worker_settings WHERE worker=?').run(w.id);
+      });
+    } catch (e) {
+      if (this.loaded.delete(w.id)) await this.app.call('thread/unsubscribe', { threadId: w.thread });
+      throw e;
+    }
+    return this.store.worker(w.id);
+  }
+  configure(id: string, changes: Partial<WorkerSettings>, when: 'idle' | 'next-turn' = 'idle') {
     return this.serial(async () => {
       const w = this.store.worker(id);
-      const next = {
-        ...w,
-        model: changes.model ?? w.model,
-        effort: changes.effort ?? w.effort,
-        mode: changes.mode ?? w.mode,
-        approvalsReviewer: changes.approvalsReviewer ?? (changes.mode === 'read-only' ? 'user' : w.approvalsReviewer),
+      const pending = this.store.pendingSettings(id);
+      const prior = pending ?? w;
+      const next: WorkerSettings = {
+        model: changes.model ?? prior.model,
+        effort: changes.effort ?? prior.effort,
+        mode: changes.mode ?? prior.mode,
+        approvalsReviewer: changes.approvalsReviewer ?? (changes.mode === 'read-only' ? 'user' : prior.approvalsReviewer),
       };
       if (!changes.model && !changes.effort && !changes.mode && !changes.approvalsReviewer)
         throw Error('请指定 model、effort、mode 或 approvalsReviewer');
-      this.validate(next);
+      this.validate({ ...w, ...next });
       if (w.model === next.model && w.effort === next.effort && w.mode === next.mode &&
-          w.approvalsReviewer === next.approvalsReviewer) return w;
-      if (this.hasWork(w)) throw Error('请先完成或取消该 Worker 的待处理任务，并结束活动 Goal');
+          w.approvalsReviewer === next.approvalsReviewer) {
+        if (pending) this.store.db.prepare('DELETE FROM pending_worker_settings WHERE worker=?').run(id);
+        return w;
+      }
+      if (w.goalSlot || (when === 'idle' && this.hasWork(w)))
+        throw Error('有待处理任务时可用 when: next-turn；活动 Goal 须先结束');
       this.reconfiguring.add(id);
       try {
         await this.checkAuth();
         await this.checkModel(next.model, next.effort);
-        if (!w.closed) {
-          this.isolation(next);
-          if (this.config.resumeThread) await this.requireIdle(w.thread);
-          // 已加载的原生 Thread 会忽略 resume 的新参数。先退订，再用同一 ID 恢复和回读。
-          if (this.loaded.has(id)) {
-            await this.app.call('thread/unsubscribe', { threadId: w.thread });
-            this.loaded.delete(id);
-          }
-          await this.load(next);
+        if (when === 'next-turn' && this.hasWork(w)) {
+          this.isolation({ ...w, ...next });
+          this.store.db.prepare('INSERT OR REPLACE INTO pending_worker_settings(worker,settings) VALUES(?,?)')
+            .run(id, JSON.stringify(next));
+          return { ...w, pendingSettings: next };
         }
-        try {
-          this.store.db.prepare('UPDATE workers SET model=?,effort=?,mode=?,approvalsReviewer=? WHERE id=?')
-            .run(next.model, next.effort, next.mode, next.approvalsReviewer, id);
-        } catch (e) {
-          if (this.loaded.delete(id)) await this.app.call('thread/unsubscribe', { threadId: w.thread });
-          throw e;
-        }
-        return this.store.worker(id);
+        return await this.applyWorkerSettings(w, next);
       } finally {
         this.reconfiguring.delete(id);
+        this.pump();
       }
     });
   }
@@ -345,6 +426,7 @@ export class Bridge {
       const w = this.store.worker(id!);
       return {
         ...w,
+        pendingSettings: this.store.pendingSettings(w.id),
         tasks: this.store.db
           .prepare('SELECT id,state,turn,created FROM tasks WHERE worker=? ORDER BY rowid DESC LIMIT 20')
           .all(w.id),
@@ -378,7 +460,7 @@ export class Bridge {
     const result = this.store.tx(() =>
       items.map((a) => {
         const w = this.store.worker(a.worker);
-        const timeout = Math.min(a.timeoutSeconds ?? Infinity, this.config.maxTaskSeconds ?? Infinity);
+        const timeout = Math.min(a.timeoutSeconds ?? this.overrides.defaultTaskSeconds ?? Infinity, this.config.maxTaskSeconds ?? Infinity);
         const digest = createHash('sha256')
           .update(JSON.stringify([a.prompt, a.timeoutSeconds ?? null]))
           .digest('hex');
@@ -403,8 +485,8 @@ export class Bridge {
           .all() as { worker: string }[];
         const demand = new Set([...waiting.map((t) => t.worker), w.id]);
         const reservedIdle = this.store.workers().filter((x) => x.goalSlot && !demand.has(x.id)).length;
-        const available = Math.max(0, this.config.maxConcurrent - reservedIdle);
-        if (waiting.length + 1 - Math.min(demand.size, available) > this.config.maxQueue)
+        const available = Math.max(0, this.concurrency - reservedIdle);
+        if (waiting.length + 1 - Math.min(demand.size, available) > this.queueLimit)
           throw Error('任务队列已满');
         const id = randomUUID();
         this.store.db
@@ -429,7 +511,18 @@ export class Bridge {
     return result.map((id) => this.status(id));
   }
   pump() {
-    if (this.closing || this.store.paused()) return;
+    if (this.closing) return;
+    if (this.requestedGpu !== this.app.allowGpu) {
+      if (!this.gpuSwitchQueued && !this.gpuProblem && this.canSwitchGpu()) {
+        this.gpuSwitchQueued = true;
+        this.own(this.serial(() => this.applyGpuIfIdle()).finally(() => {
+          this.gpuSwitchQueued = false;
+          this.pump();
+        }));
+      }
+      return;
+    }
+    if (this.store.paused()) return;
     const slots = new Set([
       ...this.store.active().map((t) => t.worker),
       ...this.store
@@ -443,7 +536,7 @@ export class Bridge {
       .all() as Task[]) {
       if (occupied.has(t.worker)) continue;
       occupied.add(t.worker); // 同一 Worker 后续任务不能越过正在退避的队首。
-      if (!slots.has(t.worker) && slots.size >= this.config.maxConcurrent) continue;
+      if (this.reconfiguring.has(t.worker) || (!slots.has(t.worker) && slots.size >= this.concurrency)) continue;
       if ((this.retries.get(t.id) ?? 0) > Date.now()) continue;
       slots.add(t.worker);
       this.store.db
@@ -459,8 +552,7 @@ export class Bridge {
     }
   }
   private async dispatch(id: string) {
-    const t = this.store.task(id),
-      w = this.store.worker(t.worker);
+    const t = this.store.task(id);
     let sent = false;
     try {
       await this.checkAuth();
@@ -470,7 +562,13 @@ export class Bridge {
         throw new Precondition('官方额度已达上限');
       }
       if (this.config.resumeThread) await this.requireIdle(this.config.resumeThread);
-      await this.serial(() => this.load(w));
+      const w = await this.serial(async () => {
+        const worker = this.store.worker(t.worker);
+        const next = this.store.pendingSettings(worker.id);
+        if (next) return this.applyWorkerSettings(worker, next);
+        await this.load(worker);
+        return worker;
+      });
       const current = this.store.task(id);
       if (current.timeout && current.started && Date.now() - current.started >= current.timeout * 1000) {
         this.finish(id, 'interrupted', '任务执行超时');
@@ -897,6 +995,8 @@ export class Bridge {
       await this.checkAuth();
       await this.load(w);
       if (action === 'set') {
+        if (this.requestedGpu !== this.app.allowGpu || this.store.pendingSettings(id))
+          throw Error('请先完成待生效的设置再启动 Goal');
         if (!this.config.allowGoals || this.config.maxTasks || this.config.maxTaskSeconds)
           throw Error('此部署未启用原生 Goal，或配置了与自动续轮冲突的硬任务预算');
         if (this.store.paused() || (await quota(this.app)).blocked) throw Error('额度已暂停');
@@ -907,7 +1007,7 @@ export class Bridge {
             .filter((v) => v.goalSlot)
             .map((v) => v.id),
         ]);
-        if (!slots.has(w.id) && slots.size >= this.config.maxConcurrent)
+        if (!slots.has(w.id) && slots.size >= this.concurrency)
           throw Error('没有可用 Goal 并发槽');
         this.store.db.prepare('UPDATE workers SET goalSlot=1 WHERE id=?').run(w.id);
       }

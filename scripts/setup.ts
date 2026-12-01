@@ -11,7 +11,7 @@ import { defaultWorkerHome, desktopHome, inside, projectServerName, readConfig, 
 const root = fileURLToPath(new URL('../', import.meta.url));
 if (process.argv.includes('--help')) {
   console.log(
-    'node scripts/setup.ts [--project AGY项目目录] [--workdir 研究目录] [--resume-thread UUID或对话链接 | --new-thread] [--allow-write] [--allow-auto-review] [--allow-gpu] [--install-dir 外部配置目录] [--codex 可执行文件]\n旧版隔离安装：node scripts/setup.ts 安装目录 [可执行文件] [--allow-write] [--allow-auto-review] [--allow-gpu]',
+    'node scripts/setup.ts [--project AGY项目目录] [--workdir 研究目录] [--resume-thread UUID或对话链接 | --new-thread] [--allow-write] [--allow-auto-review] [--allow-gpu] [--allow-gpu-control] [--install-dir 外部配置目录] [--codex 可执行文件]\n旧版隔离安装：node scripts/setup.ts 安装目录 [可执行文件] [--allow-write] [--allow-auto-review] [--allow-gpu] [--allow-gpu-control]',
   );
   process.exit(0);
 }
@@ -25,12 +25,13 @@ const { values, positionals } = parseArgs({
     'allow-write': { type: 'boolean' },
     'allow-auto-review': { type: 'boolean' },
     'allow-gpu': { type: 'boolean' },
+    'allow-gpu-control': { type: 'boolean' },
     'install-dir': { type: 'string' },
     codex: { type: 'string' },
   },
 });
 const legacy = positionals.length > 0;
-if ((legacy && Object.keys(values).some((key) => !['allow-write', 'allow-auto-review', 'allow-gpu'].includes(key))) || positionals.length > 2 ||
+if ((legacy && Object.keys(values).some((key) => !['allow-write', 'allow-auto-review', 'allow-gpu', 'allow-gpu-control'].includes(key))) || positionals.length > 2 ||
     (values['resume-thread'] !== undefined && values['new-thread'])) throw Error('安装参数冲突，见 --help');
 const digest = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 24);
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
@@ -122,6 +123,7 @@ candidate = {
   ...(values['allow-write'] ? { allowWrite: true } : {}),
   ...(values['allow-auto-review'] ? { allowAutoReview: true } : {}),
   ...(values['allow-gpu'] ? { allowGpu: true } : {}),
+  ...(values['allow-gpu-control'] ? { allowGpuControl: true } : {}),
 };
 function validateProfile(file: string) {
   const profile = readConfig(file);
@@ -149,6 +151,7 @@ else {
   if (current !== bundled.toString().replace(/\r\n/g, '\n')) {
     // 只升级与已发布版本完全一致的 Skill。
     const bundledVersions = [
+      'fb2db4b4f2e6db0e64f78c1fd39819b73111d07b54c68a4123b89be8b9d071ae',
       'b11dbf849b0695bf618586eba8551c619e40b5b9ac733c544858c7fdf6354e2a',
       'd20b3019ff307a0e4e53c377c851da9f3ef0ee01ade0592782bc97cc7b64b3a6',
       '45db47dba16e3bd6ef5e50afe44d457f2ffcceb1816e7ee8c6feb1383d0f8983',

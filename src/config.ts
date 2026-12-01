@@ -15,6 +15,13 @@ export function projectServerName(project: string) {
 export const threadId = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
 export const approvalsReviewer = z.enum(['user', 'auto_review']);
 export type ApprovalsReviewer = z.infer<typeof approvalsReviewer>;
+export const runtimeChanges = z.object({
+  gpuEnabled: z.boolean().optional(),
+  maxConcurrent: z.number().int().min(1).max(32).optional(),
+  maxQueue: z.number().int().min(0).max(1000).optional(),
+  defaultTaskSeconds: z.number().int().positive().max(604800).nullable().optional(),
+}).strict();
+export type RuntimeChanges = z.infer<typeof runtimeChanges>;
 const settings = z
   .object({
     codex: z.string().min(1).default('codex'),
@@ -26,6 +33,7 @@ const settings = z
     allowWrite: z.boolean().default(false),
     allowAutoReview: z.boolean().default(false),
     allowGpu: z.boolean().default(false),
+    allowGpuControl: z.boolean().default(false),
     maxConcurrent: z.number().int().min(1).max(32).default(2),
     maxQueue: z.number().int().min(0).max(1000).default(8),
     maxTasks: z.number().int().positive().optional(),

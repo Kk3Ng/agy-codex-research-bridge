@@ -76,6 +76,8 @@ node scripts/approval.ts /absolute/path/to/bridge.json APPROVAL_ID
 
 核对完整命令、cwd、权限与 task 后键入完整 ID 仅批准这一次。回车、超时或断连均拒绝；其他审批类型未接入人机界面。默认 Gemini 没有审批工具。状态目录须只对操作者可写。
 
+如需在 AGY 对话里按需开关本机 GPU，在原项目的 setup 命令加 `--allow-gpu-control`（PowerShell 为 `-AllowGpuControl`）并重载一次项目桥接。这个参数沿用现有 GPU 初始状态。之后直接在 AGY 调整即可，项目运行参数和预约的 Worker 设置都会跨重启保存。
+
 ## 卸载与回滚
 
 独立安装可先在 AGY 禁用 MCP，再从项目移除 agy-workspace 文件夹。手动注册可删除本项目的单个 MCP 条目及其 Skill 目录，或在确认无后续变更时还原安装前的备份。停止 MCP 后备份 bridge.json、整个 stateDir 及研究文件；数据库活跃时不能只复制主 sqlite 文件而遗漏 WAL。升级回滚时一并还原匹配版本源码、锁文件和停服状态库，运行 npm ci 后重新自检。原生会话继续由 Codex 管理；关闭 Worker 只退订，清理实验目录和 Codex 会话由操作者另行决定。

@@ -32,6 +32,7 @@ export type Task = {
   usage: string | null;
   stopReason: string | null;
 };
+export type WorkerSettings = Pick<Worker, 'model' | 'effort' | 'mode' | 'approvalsReviewer'>;
 export const finished = ['completed', 'interrupted', 'failed'];
 export class Store {
   db: DatabaseSync;
@@ -71,6 +72,7 @@ export class Store {
         'CREATE TABLE IF NOT EXISTS artifacts(task TEXT NOT NULL REFERENCES tasks(id),path TEXT NOT NULL,PRIMARY KEY(task,path))',
         'CREATE TABLE IF NOT EXISTS answers(task TEXT NOT NULL REFERENCES tasks(id),item TEXT NOT NULL,text TEXT NOT NULL,PRIMARY KEY(task,item))',
         'CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS pending_worker_settings(worker TEXT PRIMARY KEY REFERENCES workers(id), settings TEXT NOT NULL)',
         'CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,task TEXT NOT NULL REFERENCES tasks(id),kind TEXT NOT NULL,details TEXT NOT NULL,expires INTEGER NOT NULL,decision TEXT)',
       ].join(';'),
     );
@@ -114,6 +116,10 @@ export class Store {
     const w = this.db.prepare('SELECT * FROM workers WHERE id=?').get(id) as Worker | undefined;
     if (!w) throw Error('未知 Worker');
     return w;
+  }
+  pendingSettings(id: string): WorkerSettings | null {
+    const row = this.db.prepare('SELECT settings FROM pending_worker_settings WHERE worker=?').get(id);
+    return row ? JSON.parse(String(row.settings)) : null;
   }
   task(id: string) {
     const t = this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Task | undefined;

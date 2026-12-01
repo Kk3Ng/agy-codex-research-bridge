@@ -77,7 +77,8 @@ export class AppClient extends EventEmitter {
   binary: string;
   readonly codexHome: string;
   readonly resumeThread?: string;
-  readonly allowGpu: boolean;
+  allowGpu: boolean;
+  private rotating?: Promise<void>;
   child?: ChildProcessWithoutNullStreams;
   ready?: Promise<Wire>;
   private serial = 0;
@@ -95,8 +96,9 @@ export class AppClient extends EventEmitter {
     this.resumeThread = resumeThread;
     this.allowGpu = allowGpu;
   }
-  connect() {
+  connect(): Promise<Wire> {
     if (this.closing) throw Error('服务正在关闭');
+    if (this.rotating) return this.rotating.then(() => this.connect());
     return (this.ready ??= this.start());
   }
   private async start() {
@@ -254,8 +256,21 @@ export class AppClient extends EventEmitter {
       if (cursor) seen.add(cursor);
     } while (cursor);
   }
+  async changeGpu(enabled: boolean) {
+    if (enabled === this.allowGpu) return;
+    if (this.closing) throw Error('服务正在关闭');
+    // 进程环境只在启动时读取。保持 MCP 连接，下一次 RPC 按新环境启动子进程。
+    this.rotating = this.closeChild();
+    try {
+      await this.rotating;
+      this.allowGpu = enabled;
+    } finally { this.rotating = undefined; }
+  }
   async stop() {
     this.closing = true;
+    await (this.rotating ?? this.closeChild());
+  }
+  private async closeChild() {
     const child = this.child;
     if (!child) return;
     const force = setTimeout(() => child.kill('SIGKILL'), 1200);

@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { Bridge } from './bridge.ts';
-import { approvalsReviewer, message } from './config.ts';
+import { approvalsReviewer, message, runtimeChanges } from './config.ts';
 
 export function mcp(bridge: Bridge) {
   const server = new McpServer(
@@ -45,6 +45,8 @@ export function mcp(bridge: Bridge) {
   register('codex_health', '核对当前 AGY 项目绝对路径 expectedProject，再检查登录、模型、目录和调度限制。', { expectedProject: text.optional() }, (v) =>
     bridge.health(v.expectedProject),
   );
+  register('codex_settings', '读取或调整当前项目的 GPU、并发、队列和默认任务时限。省略 changes 可查询。GPU 忙时暂存，空闲时自动切换；查看 gpuPending 和 limits。',
+    { expectedProject: text.optional(), changes: runtimeChanges.optional() }, (v) => bridge.projectSettings(v.changes, v.expectedProject));
   register(
     'codex_create_worker',
     '按稳定名称建立 Worker，默认使用项目工作目录。有 resumeThread 时接续该原 Thread。模型和 effort 来自 health。',
@@ -60,7 +62,7 @@ export function mcp(bridge: Bridge) {
   );
   register(
     'codex_worker',
-    '用 configure 调整空闲或已关闭 Worker 的模型、effort、mode 或 approvalsReviewer。帮我批准使用 workspace-write 和 auto_review。保留原 Thread。',
+    '用 configure 调整原 Worker 的模型、effort、mode 或 approvalsReviewer。when 设为 next-turn 可在忙碌时保存，新设置用于下一次派发。帮我批准使用 workspace-write 和 auto_review。',
     {
       action: z.enum(['list', 'get', 'resume', 'close', 'configure']),
       worker: name.optional(),
@@ -68,11 +70,12 @@ export function mcp(bridge: Bridge) {
       effort: text.optional(),
       mode: z.enum(['read-only', 'workspace-write']).optional(),
       approvalsReviewer: approvalsReviewer.optional(),
+      when: z.enum(['idle', 'next-turn']).optional(),
     },
     (v) => {
       if (v.action !== 'list' && !v.worker) throw Error('需要 worker');
-      if (v.action === 'configure') return bridge.configure(v.worker!, v);
-      if (v.model || v.effort || v.mode || v.approvalsReviewer) throw Error('修改配置请使用 configure');
+      if (v.action === 'configure') return bridge.configure(v.worker!, v, v.when);
+      if (v.model || v.effort || v.mode || v.approvalsReviewer || v.when) throw Error('修改配置请使用 configure');
       return bridge.worker(v.action, v.worker);
     },
   );

@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- AGY 可在同一 MCP 连接上查询或设置项目 GPU、并发、队列和新任务默认时限，并在当前 Worker 运行时预约下一轮的模型和权限。
+
 - 支持 Codex 原生“帮我批准”。项目授权后，空闲 Worker 可沿用原 Thread 切换自动审查、人工审批和只读模式。
 
 - 项目公开名称改为 AGY–Codex Research Bridge，采用 MIT 许可证。

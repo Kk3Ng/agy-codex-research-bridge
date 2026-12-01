@@ -1,12 +1,13 @@
 # MCP 接口
 
-所有调用通过本地 stdio，成功值为 MCP 文本内容中的 JSON。校验或原生错误返回 isError。默认模式在受检 Codex 上暴露 9 个工具，旧对话模式提供其中 8 个，原生 Goal 由桌面操作者管理。Worker 名称为最多 64 位的字母、数字、点、下划线或连字符，首字符为字母或数字。
+所有调用通过本地 stdio，成功值为 MCP 文本内容中的 JSON。校验或原生错误返回 isError。默认模式在受检 Codex 上提供 10 个工具，旧对话模式提供其中 9 个，原生 Goal 由桌面操作者管理。Worker 名称为最多 64 位的字母、数字、点、下划线或连字符，首字符为字母或数字。
 
 | 工具 | 参数 | 返回与语义 |
 |---|---|---|
 | codex_health | expectedProject? | 传入当前 AGY 项目文件夹的绝对路径，匹配后才读取账号和模型。projectDir 是注册项目，defaultCwd 是 Worker 默认研究目录，resumeThread 是指定的旧 Thread ID。旧式隔离安装的 projectDir 为 null |
+| codex_settings | expectedProject?, changes? | 省略 changes 查询项目运行参数。可修改 gpuEnabled、maxConcurrent、maxQueue、defaultTaskSeconds，更新在本项目状态库持久保存 |
 | codex_create_worker | worker, cwd?, model, effort, mode?, approvalsReviewer? | 默认使用 defaultCwd、read-only 和 user。旧对话模式绑定指定 ID，只允许一个 Worker 名称。相同名称和参数可重试 |
-| codex_worker | action, worker?, model?, effort?, mode?, approvalsReviewer? | list 列 Worker，get 返回配置和最近 20 项任务，resume 恢复并对账，close 退订。configure 修改设置并返回原 Thread ID |
+| codex_worker | action, worker?, model?, effort?, mode?, approvalsReviewer?, when? | get 返回配置、pendingSettings 和最近 20 项任务。configure 支持 when 为 idle 或 next-turn；保留原 Thread ID |
 | codex_submit | assignments 数组 | 每项含 worker、key、prompt，可选 timeoutSeconds。整个批次原子入库，返回各任务 ID，允许异步派发；每个 Worker 内 FIFO |
 | codex_wait | tasks, ms? | 等到任一任务终态、未知或需审批；返回全部请求任务的状态。默认 15000 ms，范围 0–30000。ms=0 立即查询。取消等待不会取消任务 |
 | codex_result | task, view?, offset?, limit? | summary 默认，含状态、摘要、证据、问题、产物和官方用量。full 按 JS 字符串索引分页最终文本；events 用递增 seq 游标；artifacts 用行偏移。next=null 表示本页到底 |
@@ -22,7 +23,9 @@
 {"action":"configure","worker":"projectk-main","effort":"xhigh"}
 ```
 
-可在同一次调用中指定 `model` 和 `mode`。省略的字段沿用已有值。模型与 effort 组合须出现在 `codex_health.models`；写模式要求项目已启用 `allowWrite`，并满足工作目录隔离要求。该 Worker 的排队、执行、待对账任务和活动 Goal 须先结束。空闲 Worker 会按原 ID 恢复并核对原生配置，已关闭 Worker 保存设置且保持关闭，下一次 resume 时核对。改配本身不提交模型任务，无需重启 MCP。
+可同时指定多个字段，省略的字段沿用已有或预约的设置。模型组合来自 `codex_health.models`，写模式要求项目已启用 `allowWrite` 并满足目录隔离。默认 `when: "idle"` 要求 Worker 空闲。用 `when: "next-turn"` 可在忙碌时保存请求，下一次派发会先回读原生设置。当前原生 Turn 继续执行。已关闭的 Worker 在下次 resume 时核对设置。活动原生 Goal 需先结束。
+
+项目级参数请调用 `codex_settings`。例如 `{"changes":{"gpuEnabled":true,"defaultTaskSeconds":1200}}`。GPU 开关需要操作者事先启用 `--allow-gpu-control`。返回的 `gpuEnabled` 是当前值，`requestedGpu` 是目标值，`gpuPending` 表示正在等待活动任务或 Goal 完成。切换时只重建桥接的 Codex 子进程，原 MCP 连接和 Thread 保留。并发和队列限制对后续调度立即生效，已有任务保留。默认时限作用于新提交，单项可指定 timeoutSeconds；传 null 清除自定义默认值。所有调整遵守返回的 limits。
 
 “帮我批准”需要 health 中的 `allowWrite`、`allowAutoReview` 均为 true。写模式下可单独将 `approvalsReviewer` 改为 `user`。切回 `read-only` 时会一起恢复 `user`。
 
