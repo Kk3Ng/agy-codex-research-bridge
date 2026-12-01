@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { AppClient, RpcError, type Protocol, type Wire } from './protocol.ts';
-import { checkedPath, overlaps, message, redact, workspace, type Config } from './config.ts';
+import { checkedPath, overlaps, message, redact, workspace, type ApprovalsReviewer, type Config } from './config.ts';
 import {
   account,
   catalog,
@@ -171,6 +171,7 @@ export class Bridge {
       ),
       goalsEnabled: this.nativeGoals,
       allowWrite: this.config.allowWrite,
+      allowAutoReview: this.config.allowAutoReview,
       allowGpu: this.config.allowGpu,
       maxConcurrent: this.config.maxConcurrent,
       maxQueue: this.config.maxQueue,
@@ -185,13 +186,16 @@ export class Bridge {
           'Worker 独立目录需要 ChatGPT 登录。请在项目目录运行 npm run login -- <bridge.json路径>',
       );
   }
-  private validate(w: Pick<Worker, 'cwd' | 'mode'>) {
+  private validate(w: Pick<Worker, 'cwd' | 'mode' | 'approvalsReviewer'>) {
     if (
       workspace(this.config, w.cwd) !== w.cwd ||
       (w.mode === 'workspace-write' && !this.config.allowWrite)
     )
       throw new Precondition('工作目录或写授权已变更');
     if (w.mode !== 'workspace-write' && w.mode !== 'read-only') throw new Precondition('未知沙箱配置');
+    if (w.approvalsReviewer === 'auto_review' && (!this.config.allowAutoReview || w.mode !== 'workspace-write'))
+      throw new Precondition('自动审批需要项目启用 allowAutoReview，并使用已授权的 workspace-write 模式');
+    if (w.approvalsReviewer !== 'auto_review' && w.approvalsReviewer !== 'user') throw new Precondition('未知审批人');
   }
   private async checkModel(model: string, effort: string) {
     const m = (await catalog(this.app)).find((v) => v.model === model);
@@ -219,9 +223,9 @@ export class Bridge {
     )
       throw new Precondition('工作目录重叠；请使用独立目录或 Git worktree');
   }
-  create(id: string, cwd: string, model: string, effort: string, mode: string) {
+  create(id: string, cwd: string, model: string, effort: string, mode: string, approvalsReviewer: ApprovalsReviewer = 'user') {
     return this.serial(async () => {
-      const w = { id, cwd: workspace(this.config, cwd), model, effort, mode };
+      const w = { id, cwd: workspace(this.config, cwd), model, effort, mode, approvalsReviewer };
       this.validate(w);
       this.isolation(w);
       const existing = this.store.workers().find((v) => v.id === id);
@@ -230,9 +234,10 @@ export class Bridge {
           existing.cwd !== w.cwd ||
           existing.model !== model ||
           existing.effort !== effort ||
-          existing.mode !== mode
+          existing.mode !== mode ||
+          existing.approvalsReviewer !== approvalsReviewer
         )
-          throw Error('Worker 名称已绑定其他配置。修改 model、effort 或 mode 请用 codex_worker 的 configure');
+          throw Error('Worker 名称已绑定其他配置，请用 codex_worker 的 configure 改配');
         return existing;
       }
       await this.checkAuth();
@@ -256,8 +261,8 @@ export class Bridge {
         throw e;
       }
       this.store.db
-        .prepare('INSERT INTO workers(id,thread,cwd,model,effort,mode) VALUES(?,?,?,?,?,?)')
-        .run(id, r.thread.id, w.cwd, model, effort, mode);
+        .prepare('INSERT INTO workers(id,thread,cwd,model,effort,mode,approvalsReviewer) VALUES(?,?,?,?,?,?,?)')
+        .run(id, r.thread.id, w.cwd, model, effort, mode, approvalsReviewer);
       this.loaded.add(id);
       return this.store.worker(id);
     });
@@ -291,7 +296,7 @@ export class Bridge {
     }
     this.loaded.add(w.id);
   }
-  configure(id: string, changes: Partial<Pick<Worker, 'model' | 'effort' | 'mode'>>) {
+  configure(id: string, changes: Partial<Pick<Worker, 'model' | 'effort' | 'mode' | 'approvalsReviewer'>>) {
     return this.serial(async () => {
       const w = this.store.worker(id);
       const next = {
@@ -299,10 +304,13 @@ export class Bridge {
         model: changes.model ?? w.model,
         effort: changes.effort ?? w.effort,
         mode: changes.mode ?? w.mode,
+        approvalsReviewer: changes.approvalsReviewer ?? (changes.mode === 'read-only' ? 'user' : w.approvalsReviewer),
       };
-      if (!changes.model && !changes.effort && !changes.mode) throw Error('请指定 model、effort 或 mode');
+      if (!changes.model && !changes.effort && !changes.mode && !changes.approvalsReviewer)
+        throw Error('请指定 model、effort、mode 或 approvalsReviewer');
       this.validate(next);
-      if (w.model === next.model && w.effort === next.effort && w.mode === next.mode) return w;
+      if (w.model === next.model && w.effort === next.effort && w.mode === next.mode &&
+          w.approvalsReviewer === next.approvalsReviewer) return w;
       if (this.hasWork(w)) throw Error('请先完成或取消该 Worker 的待处理任务，并结束活动 Goal');
       this.reconfiguring.add(id);
       try {
@@ -319,8 +327,8 @@ export class Bridge {
           await this.load(next);
         }
         try {
-          this.store.db.prepare('UPDATE workers SET model=?,effort=?,mode=? WHERE id=?')
-            .run(next.model, next.effort, next.mode, id);
+          this.store.db.prepare('UPDATE workers SET model=?,effort=?,mode=?,approvalsReviewer=? WHERE id=?')
+            .run(next.model, next.effort, next.mode, next.approvalsReviewer, id);
         } catch (e) {
           if (this.loaded.delete(id)) await this.app.call('thread/unsubscribe', { threadId: w.thread });
           throw e;

@@ -5,8 +5,8 @@
 | 工具 | 参数 | 返回与语义 |
 |---|---|---|
 | codex_health | expectedProject? | 传入当前 AGY 项目文件夹的绝对路径，匹配后才读取账号和模型。projectDir 是注册项目，defaultCwd 是 Worker 默认研究目录，resumeThread 是指定的旧 Thread ID。旧式隔离安装的 projectDir 为 null |
-| codex_create_worker | worker, cwd?, model, effort, mode? | 省略 cwd 时使用 defaultCwd，mode 默认 read-only。旧对话模式会绑定指定 ID，只允许一个 Worker 名称。调用方无法通过 MCP 任意选择桌面历史。相同名称和参数可重试 |
-| codex_worker | action, worker?, model?, effort?, mode? | list 列 Worker，get 返回配置和最近 20 项任务，resume 恢复并对账，close 退订。configure 修改指定 Worker 的设置，返回其配置与原 Thread ID。后三个参数仅用于 configure |
+| codex_create_worker | worker, cwd?, model, effort, mode?, approvalsReviewer? | 默认使用 defaultCwd、read-only 和 user。旧对话模式绑定指定 ID，只允许一个 Worker 名称。相同名称和参数可重试 |
+| codex_worker | action, worker?, model?, effort?, mode?, approvalsReviewer? | list 列 Worker，get 返回配置和最近 20 项任务，resume 恢复并对账，close 退订。configure 修改设置并返回原 Thread ID |
 | codex_submit | assignments 数组 | 每项含 worker、key、prompt，可选 timeoutSeconds。整个批次原子入库，返回各任务 ID，允许异步派发；每个 Worker 内 FIFO |
 | codex_wait | tasks, ms? | 等到任一任务终态、未知或需审批；返回全部请求任务的状态。默认 15000 ms，范围 0–30000。ms=0 立即查询。取消等待不会取消任务 |
 | codex_result | task, view?, offset?, limit? | summary 默认，含状态、摘要、证据、问题、产物和官方用量。full 按 JS 字符串索引分页最终文本；events 用递增 seq 游标；artifacts 用行偏移。next=null 表示本页到底 |
@@ -23,6 +23,12 @@
 ```
 
 可在同一次调用中指定 `model` 和 `mode`。省略的字段沿用已有值。模型与 effort 组合须出现在 `codex_health.models`；写模式要求项目已启用 `allowWrite`，并满足工作目录隔离要求。该 Worker 的排队、执行、待对账任务和活动 Goal 须先结束。空闲 Worker 会按原 ID 恢复并核对原生配置，已关闭 Worker 保存设置且保持关闭，下一次 resume 时核对。改配本身不提交模型任务，无需重启 MCP。
+
+“帮我批准”需要 health 中的 `allowWrite`、`allowAutoReview` 均为 true。写模式下可单独将 `approvalsReviewer` 改为 `user`。切回 `read-only` 时会一起恢复 `user`。
+
+```json
+{"action":"configure","worker":"projectk-main","mode":"workspace-write","approvalsReviewer":"auto_review"}
+```
 
 先调用 codex_health；将下面 MODEL、EFFORT 和 ABSOLUTE_DIR 替换为该账号实际返回的值。工具名与参数分别交给 MCP 调用。
 

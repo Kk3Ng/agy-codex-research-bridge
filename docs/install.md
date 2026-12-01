@@ -65,7 +65,9 @@ git worktree add --detach "/absolute/research/worker-b" HEAD
 
 maxConcurrent 是同时工作的顶层 Worker 数；maxQueue 是额外等待的任务数，0 表示不接收超出即刻容量的任务。可选 maxTasks 是该状态库累计接收的任务数上限，maxTaskSeconds 限制每个任务，单次提交的 timeoutSeconds 只能缩短它。普通任务的 token 是事后官方观测值。原生 Goal 自动续轮占用一个 Worker 槽；如需启用，请设置 allowGoals。配置任务数或单任务时间硬上限的部署禁用 Goal，因为原生续轮由 Harness 启动。
 
-默认原生审批请求明确拒绝。启用 `humanApprovalSeconds`（5–600 秒）后，具有完整可展示命令的请求可以在本机终端逐个批准。wait 会返回 approval.id。在桥接目录执行：
+想使用 Codex 的“帮我批准”，在同一项目重跑 setup，加上 `--allow-write --allow-auto-review`（PowerShell 安装脚本使用 `-AllowWrite -AllowAutoReview`），并重载一次 MCP。此后原 Worker 可在两轮任务之间通过 `configure` 选择 `workspace-write` 和 `approvalsReviewer: "auto_review"`。默认审批人和旧 Worker 均为 `user`。自动审查由官方 Codex 在 `on-request` 下处理符合条件的申请，可以批准或拒绝。[Codex 配置参考](https://developers.openai.com/codex/config-reference)
+
+转交给桥接的人工审批请求默认拒绝。启用 `humanApprovalSeconds`（5–600 秒）后，具有完整可展示命令的请求可以在本机终端逐个批准。wait 会返回 approval.id。在桥接目录执行：
 
 ```sh
 node scripts/approval.ts /absolute/path/to/bridge.json

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { redact } from './config.ts';
+import { redact, type ApprovalsReviewer } from './config.ts';
 
 export type Worker = {
   id: string;
@@ -11,6 +11,7 @@ export type Worker = {
   model: string;
   effort: string;
   mode: string;
+  approvalsReviewer: ApprovalsReviewer;
   closed: number;
   goalSlot: number;
 };
@@ -87,6 +88,9 @@ export class Store {
       );
     }
     this.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('codexHome',?)").run(codexHome);
+    if (!this.db.prepare('PRAGMA table_info(workers)').all().some((column) => column.name === 'approvalsReviewer')) {
+      this.db.exec("ALTER TABLE workers ADD COLUMN approvalsReviewer TEXT NOT NULL DEFAULT 'user' CHECK (approvalsReviewer IN ('user','auto_review'))");
+    }
     this.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('resumeThread',?)").run(resumeThread ?? '');
     this.db.exec("UPDATE tasks SET state='uncertain' WHERE state IN ('starting','running','stopping')");
     this.db.exec("UPDATE tasks SET state='queued' WHERE state='preparing'");

@@ -1,5 +1,5 @@
 param([string]$InstallDir, [string]$CodexPath, [string]$Project = $PWD.Path, [string]$WorkDir,
-      [string]$ResumeThread, [switch]$NewThread, [switch]$AllowWrite, [switch]$AllowGpu)
+      [string]$ResumeThread, [switch]$NewThread, [switch]$AllowWrite, [switch]$AllowGpu, [switch]$AllowAutoReview)
 $ErrorActionPreference = 'Stop'
 $legacy = $InstallDir -and
   !$PSBoundParameters.ContainsKey('Project') -and !$WorkDir -and !$ResumeThread -and !$NewThread
@@ -18,6 +18,7 @@ try {
     if ($CodexPath) { $options += $CodexPath }
   }
   if ($AllowWrite) { $options += '--allow-write' }
+  if ($AllowAutoReview) { $options += '--allow-auto-review' }
   if ($AllowGpu) { $options += '--allow-gpu' }
   node scripts/setup.ts @options
   if ($LASTEXITCODE -ne 0) { throw '配置生成失败' }

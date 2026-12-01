@@ -11,7 +11,7 @@ import { defaultWorkerHome, desktopHome, inside, projectServerName, readConfig, 
 const root = fileURLToPath(new URL('../', import.meta.url));
 if (process.argv.includes('--help')) {
   console.log(
-    'node scripts/setup.ts [--project AGY项目目录] [--workdir 研究目录] [--resume-thread UUID或对话链接 | --new-thread] [--allow-write] [--allow-gpu] [--install-dir 外部配置目录] [--codex 可执行文件]\n旧版隔离安装：node scripts/setup.ts 安装目录 [可执行文件] [--allow-write] [--allow-gpu]',
+    'node scripts/setup.ts [--project AGY项目目录] [--workdir 研究目录] [--resume-thread UUID或对话链接 | --new-thread] [--allow-write] [--allow-auto-review] [--allow-gpu] [--install-dir 外部配置目录] [--codex 可执行文件]\n旧版隔离安装：node scripts/setup.ts 安装目录 [可执行文件] [--allow-write] [--allow-auto-review] [--allow-gpu]',
   );
   process.exit(0);
 }
@@ -23,13 +23,14 @@ const { values, positionals } = parseArgs({
     'resume-thread': { type: 'string' },
     'new-thread': { type: 'boolean' },
     'allow-write': { type: 'boolean' },
+    'allow-auto-review': { type: 'boolean' },
     'allow-gpu': { type: 'boolean' },
     'install-dir': { type: 'string' },
     codex: { type: 'string' },
   },
 });
 const legacy = positionals.length > 0;
-if ((legacy && Object.keys(values).some((key) => !['allow-write', 'allow-gpu'].includes(key))) || positionals.length > 2 ||
+if ((legacy && Object.keys(values).some((key) => !['allow-write', 'allow-auto-review', 'allow-gpu'].includes(key))) || positionals.length > 2 ||
     (values['resume-thread'] !== undefined && values['new-thread'])) throw Error('安装参数冲突，见 --help');
 const digest = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 24);
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
@@ -108,6 +109,7 @@ if (!candidate) {
     stateDir: path.join(dir, 'state'),
     roots,
     allowWrite: false,
+    allowAutoReview: false,
     allowGpu: false,
     maxConcurrent: resumeThread ? 1 : 2,
     maxQueue: 8,
@@ -118,6 +120,7 @@ candidate = {
   ...candidate,
   ...(requestedBinary !== undefined ? { codex: requestedBinary } : {}),
   ...(values['allow-write'] ? { allowWrite: true } : {}),
+  ...(values['allow-auto-review'] ? { allowAutoReview: true } : {}),
   ...(values['allow-gpu'] ? { allowGpu: true } : {}),
 };
 function validateProfile(file: string) {
@@ -146,6 +149,7 @@ else {
   if (current !== bundled.toString().replace(/\r\n/g, '\n')) {
     // 只升级与已发布版本完全一致的 Skill。
     const bundledVersions = [
+      'b11dbf849b0695bf618586eba8551c619e40b5b9ac733c544858c7fdf6354e2a',
       'd20b3019ff307a0e4e53c377c851da9f3ef0ee01ade0592782bc97cc7b64b3a6',
       '45db47dba16e3bd6ef5e50afe44d457f2ffcceb1816e7ee8c6feb1383d0f8983',
       '9dbf35b33c813b40d68551204b36c3915c1928a9691e023aabe1832599883b9c',

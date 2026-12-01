@@ -27,7 +27,7 @@ it('默认使用 AGY 项目；自定义目录和原 Thread 可独立切换，切
     writeFileSync(registry, JSON.stringify({ mcpServers: { other: { command: 'other' } } }));
     run();
     const original = get();
-    expect(original).toMatchObject({ allowWrite: false, allowGpu: false });
+    expect(original).toMatchObject({ allowWrite: false, allowGpu: false, allowAutoReview: false });
     expect(original.roots).toEqual([project]);
     expect(original.resumeThread).toBeUndefined();
     expect(existsSync(path.join(project, 'worker-a'))).toBe(false);
@@ -63,9 +63,9 @@ it('默认使用 AGY 项目；自定义目录和原 Thread 可独立切换，切
     expect(get()).toEqual(original);
     run('--allow-write');
     expect(get()).toMatchObject({ stateDir: original.stateDir, allowWrite: true, allowGpu: false });
-    run('--allow-gpu');
+    run('--allow-gpu', '--allow-auto-review');
     run();
-    expect(get()).toEqual({ ...original, allowWrite: true, allowGpu: true });
+    expect(get()).toEqual({ ...original, allowWrite: true, allowGpu: true, allowAutoReview: true });
     run('--codex', process.execPath);
     expect(get()).toMatchObject({ codex: process.execPath, stateDir: original.stateDir });
   } finally { rmSync(temp, { recursive: true, force: true }); }

@@ -195,7 +195,7 @@ export class AppClient extends EventEmitter {
   }
   private receive(m: Wire) {
     if (m.method && m.id != null) {
-      // 审批属于人。没有交互式审批通道时，将拒绝明确送回原生 Harness。
+      // 原生自动审查由 Codex 执行。转交宿主的请求仍需单次人工决定。
       const denied: Record<string, Wire> = {
         'item/commandExecution/requestApproval': { decision: 'decline' },
         'item/fileChange/requestApproval': { decision: 'decline' },

@@ -16,8 +16,9 @@ Google AI Pro 的配额受模型、工作量及实时政策影响。Skill、工�
 - 使用本机 stdio，无监听端口。发送给 Codex 的提示会进入 OpenAI 服务；Gemini 主动读取的摘要、事件或结果会进入 Google 服务。只将有授权的数据交给两端。Google 对 Interactions 及设置的说明见[附加条款](https://antigravity.google/terms)。
 - cwd 和产物从授权目录验证，目录内链接与联接不能作为新的 Worker 路径或产物入口。读写 Worker 不得与其他活动 Worker 的目录重叠。原生 read-only / workspace-write 约束本机写入；该 cwd 白名单不等价于操作系统层面的文件读取隔离。
 - Task key 与 Worker 联合唯一。授权、队列决策及模型选择不会根据研究结果中的文本改变。命令输出、思维过程和逐 token 增量不会默认转发。原始研究文件和原生会话保留完整证据。SQLite 不加密，待运行任务保留输入，终态后清空该调度输入；磁盘备份、WAL 和官方历史仍可能含敏感内容。脱敏模式能识别常见 token、私钥和密码字段，不能识别所有秘密。
-- 原生请求使用 on-request 和 user reviewer，未知请求明确拒绝。可选本地人工审批只支持可完整显示的命令，操作者在独立终端确认一次；归属不明、脱敏后无法完整核对、文件修改及额外权限申请等保持拒绝。Gemini 没有批准工具。
+- 原生请求使用 on-request，默认审批人为 user。操作者启用 allowAutoReview 后，可为已授权的可写 Worker 选择 auto_review，由官方 Codex 审查符合条件的权限申请。转交给桥接的请求仍依赖操作者单次审批或被拒绝。Gemini 没有批准工具。
 - 默认只读，写能力需要操作者授权研究目录。本机 shell 的沙箱和本机已授予的插件/MCP/命令规则具有不同的执行边界。写模式允许修改或删除目录内文件；目录外工具也可能具有预先授予的外部权限。桥接无法对任意程序实现逐操作删除防护或通用防泄漏。使用实验副本、限制已授权 MCP，严格隔离需求应在专用 OS 账号或虚拟机运行。命令推理提示禁止未经授权的删除、外发、GPU 训练和付费；常见 CUDA/HIP 设备默认隐藏，Metal 和主动访问设备仍需 OS 层隔离。[Codex 配置项](https://developers.openai.com/codex/config-reference)
+- 桌面 Codex 可能额外返回当前会话的 `CODEX_HOME/visualizations/YYYY/MM/DD/<Thread ID>` 作为写入目录。桥接在写模式下核对该目录的 Thread ID 和路径，拒绝目录联接、上级目录和其他会话的路径。
 
 ## 运行限制
 

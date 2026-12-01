@@ -38,6 +38,7 @@ try {
         projectDir: health.projectDir,
         defaultCwd: health.defaultCwd,
         allowWrite: health.allowWrite,
+        allowAutoReview: health.allowAutoReview,
         allowGpu: health.allowGpu,
         resumeThread: health.resumeThread,
         modelCount: health.models.length,

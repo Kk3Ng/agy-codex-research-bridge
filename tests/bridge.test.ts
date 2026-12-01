@@ -9,6 +9,7 @@ import { mcp } from '../src/mcp.ts';
 import { Bridge } from '../src/bridge.ts';
 import { AppClient, RpcError, type Wire, type Protocol, childEnv } from '../src/protocol.ts';
 import { type Config, redact, workerHome } from '../src/config.ts';
+import { verifyThread } from '../src/native.ts';
 
 class Fake extends AppClient {
   history = new Map<string, Wire[]>();
@@ -111,6 +112,7 @@ beforeEach(() => {
     roots: ['a', 'b', 'c'].map((s) => path.join(dir, s)),
     stateDir: path.join(dir, 'state'),
     allowWrite: true,
+    allowAutoReview: false,
     allowGpu: false,
     maxConcurrent: 2,
     maxQueue: 4,
@@ -227,6 +229,61 @@ describe('调度及原生会话', () => {
     expect(app.calls.filter((c) => c.name === 'turn/start').at(-1)?.p).toMatchObject({
       threadId: w.thread, model: w.model, effort: w.effort, sandboxPolicy: { type: 'readOnly' },
     });
+  });
+  it('同一 Worker 只在授权后启用原生自动审查，回合内冻结，切回只读同步恢复人工审批', async () => {
+    const w = await create('a', 'workspace-write');
+    const reviewer = { approvalsReviewer: 'auto_review' } as const;
+    await expect(b.configure('a', reviewer)).rejects.toThrow('allowAutoReview');
+    cfg.allowAutoReview = true;
+    const changed = await b.configure('a', reviewer);
+    expect(changed).toMatchObject({ thread: w.thread, ...reviewer });
+    expect(app.settings.get(w.thread)).toMatchObject({ approvalPolicy: 'on-request', ...reviewer });
+    const task = await running(submit().id);
+    expect(app.calls.filter((c) => c.name === 'turn/start').at(-1)?.p).toMatchObject({
+      threadId: w.thread, approvalPolicy: 'on-request', ...reviewer,
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: [w.cwd], networkAccess: false },
+    });
+    await expect(b.configure('a', { approvalsReviewer: 'user' })).rejects.toThrow('待处理任务');
+    app.end(w.thread, task.turn!, 'done');
+    await b.stop();
+    b = new Bridge(cfg, app, proto);
+    expect(await b.worker('resume', 'a')).toMatchObject({ thread: w.thread, ...reviewer });
+    expect(await b.configure('a', { mode: 'read-only' })).toMatchObject({ approvalsReviewer: 'user' });
+    expect(app.settings.get(w.thread)).toMatchObject({ sandbox: { type: 'readOnly' }, approvalsReviewer: 'user' });
+    await expect(b.configure('a', reviewer)).rejects.toThrow('workspace-write');
+  });
+  it('原生拒绝自动审查时不派发，旧数据库升级后沿用人工审批', async () => {
+    const w = await create('a', 'workspace-write');
+    await b.worker('close', 'a');
+    b.store.db.exec('ALTER TABLE workers DROP COLUMN approvalsReviewer');
+    await b.stop();
+    cfg.allowAutoReview = true;
+    b = new Bridge(cfg, app, proto);
+    expect(b.store.worker('a')).toMatchObject({ thread: w.thread, approvalsReviewer: 'user' });
+    await b.configure('a', { approvalsReviewer: 'auto_review' });
+    const original = app.call.bind(app);
+    vi.spyOn(app, 'call').mockImplementation(async (name, p = {}) => {
+      const r = await original(name, p);
+      return name === 'thread/resume' ? { ...r, approvalsReviewer: 'user' } : r;
+    });
+    await expect(b.worker('resume', 'a')).rejects.toThrow('回读');
+    expect(b.store.worker('a').closed).toBe(1);
+    expect(app.calls.some((c) => c.name === 'turn/start')).toBe(false);
+  });
+  it('写模式允许当前原生 Thread 的可视化目录，拒绝兄弟会话、上级目录、目录联接和额外授权根', async () => {
+    const w = await create('a', 'workspace-write');
+    const parent = path.join(cfg.codexHome, 'visualizations', '2026', '09', '11');
+    const own = path.join(parent, w.thread);
+    mkdirSync(own, { recursive: true });
+    const check = (root: string) => verifyThread(cfg, w, {
+      ...app.settings.get(w.thread), sandbox: { type: 'workspaceWrite', writableRoots: [root], networkAccess: false },
+    }, w.thread);
+    expect(() => check(own)).not.toThrow();
+    for (const root of [path.join(parent, randomUUID()), parent, dir, cfg.codexHome])
+      expect(() => check(root)).toThrow();
+    const linkedDay = path.join(path.dirname(parent), '12');
+    symlinkSync(parent, linkedDay, 'junction');
+    expect(() => check(path.join(linkedDay, w.thread))).toThrow('联接');
   });
   it('改配尚未完成时提交不会拿到旧参数', async () => {
     await create();

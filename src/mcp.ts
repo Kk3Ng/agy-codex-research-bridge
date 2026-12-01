@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { Bridge } from './bridge.ts';
-import { message } from './config.ts';
+import { approvalsReviewer, message } from './config.ts';
 
 export function mcp(bridge: Bridge) {
   const server = new McpServer(
@@ -54,23 +54,25 @@ export function mcp(bridge: Bridge) {
       model: text,
       effort: text,
       mode: z.enum(['read-only', 'workspace-write']).default('read-only'),
+      approvalsReviewer: approvalsReviewer.default('user'),
     },
-    (v) => bridge.create(v.worker, v.cwd ?? bridge.config.roots[0], v.model, v.effort, v.mode),
+    (v) => bridge.create(v.worker, v.cwd ?? bridge.config.roots[0], v.model, v.effort, v.mode, v.approvalsReviewer),
   );
   register(
     'codex_worker',
-    '列出、查看、恢复、关闭 Worker，或用 configure 原地修改 model、effort、mode。空闲或关闭后可改配，保留 Thread ID。',
+    '用 configure 调整空闲或已关闭 Worker 的模型、effort、mode 或 approvalsReviewer。帮我批准使用 workspace-write 和 auto_review。保留原 Thread。',
     {
       action: z.enum(['list', 'get', 'resume', 'close', 'configure']),
       worker: name.optional(),
       model: text.optional(),
       effort: text.optional(),
       mode: z.enum(['read-only', 'workspace-write']).optional(),
+      approvalsReviewer: approvalsReviewer.optional(),
     },
     (v) => {
       if (v.action !== 'list' && !v.worker) throw Error('需要 worker');
       if (v.action === 'configure') return bridge.configure(v.worker!, v);
-      if (v.model || v.effort || v.mode) throw Error('修改配置请使用 configure');
+      if (v.model || v.effort || v.mode || v.approvalsReviewer) throw Error('修改配置请使用 configure');
       return bridge.worker(v.action, v.worker);
     },
   );

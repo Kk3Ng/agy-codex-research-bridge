@@ -1,5 +1,5 @@
 import type { AppClient, Wire, Protocol } from './protocol.ts';
-import { inside, workspace, type Config } from './config.ts';
+import { checkedPath, inside, workspace, type Config } from './config.ts';
 import type { Worker } from './store.ts';
 import path from 'node:path';
 export async function account(app: AppClient) {
@@ -54,14 +54,15 @@ export function taskInput(prompt: string, id: string) {
     { type: 'text', text: '[research-task ' + id + ']\n' + safety + '\n' + report + '\n\n' + prompt },
   ];
 }
-export function threadParams(w: Pick<Worker, 'cwd' | 'model' | 'effort' | 'mode'>, goals = true) {
+type ThreadSettings = Pick<Worker, 'cwd' | 'model' | 'effort' | 'mode' | 'approvalsReviewer'>;
+export function threadParams(w: ThreadSettings, goals = true) {
   return {
     cwd: w.cwd,
     model: w.model,
     modelProvider: 'openai',
     sandbox: w.mode,
     approvalPolicy: 'on-request',
-    approvalsReviewer: 'user',
+    approvalsReviewer: w.approvalsReviewer,
     config: {
       ...(!goals ? { 'features.goals': false } : {}),
       model_reasoning_effort: w.effort,
@@ -73,11 +74,11 @@ export function threadParams(w: Pick<Worker, 'cwd' | 'model' | 'effort' | 'mode'
     },
   };
 }
-export function turnPermissions(w: Pick<Worker, 'cwd' | 'mode'>) {
+export function turnPermissions(w: Pick<Worker, 'cwd' | 'mode' | 'approvalsReviewer'>) {
   return {
     cwd: w.cwd,
     approvalPolicy: 'on-request',
-    approvalsReviewer: 'user',
+    approvalsReviewer: w.approvalsReviewer,
     sandboxPolicy:
       w.mode === 'workspace-write'
         ? {
@@ -90,9 +91,16 @@ export function turnPermissions(w: Pick<Worker, 'cwd' | 'mode'>) {
         : { type: 'readOnly', networkAccess: false },
   };
 }
+function isThreadVisualizationDir(home: string, candidate: string, id: string) {
+  // 桌面 Codex 会为当前 Thread 单独附加一个可视化目录；逐级核实，避免接纳其他会话或目录联接。
+  const parts = path.relative(path.join(home, 'visualizations'), candidate).split(path.sep);
+  if (parts.length !== 4 || !/^\d{4}$/.test(parts[0]) || !/^\d{2}$/.test(parts[1]) ||
+      !/^\d{2}$/.test(parts[2]) || parts[3] !== id) return false;
+  return path.relative(checkedPath(home, candidate), candidate) === '';
+}
 export function verifyThread(
   c: Config,
-  w: Pick<Worker, 'cwd' | 'model' | 'effort' | 'mode'>,
+  w: ThreadSettings,
   r: Wire,
   thread?: string,
 ) {
@@ -105,10 +113,11 @@ export function verifyThread(
     r.modelProvider !== 'openai' ||
     workspace(c, r.cwd) !== w.cwd ||
     r.approvalPolicy !== 'on-request' ||
-    r.approvalsReviewer !== 'user' ||
+    r.approvalsReviewer !== w.approvalsReviewer ||
     r.sandbox?.type !== (w.mode === 'workspace-write' ? 'workspaceWrite' : 'readOnly') ||
     r.sandbox.networkAccess ||
-    (r.sandbox.writableRoots ?? []).some((p: string) => !path.isAbsolute(p) || !inside(w.cwd, p))
+    (r.sandbox.writableRoots ?? []).some((p: string) => !path.isAbsolute(p) ||
+      !(inside(w.cwd, p) || (w.mode === 'workspace-write' && isThreadVisualizationDir(c.codexHome, p, r.thread.id))))
   ) {
     throw Error('原生 Thread 回读的模型、effort、目录或权限与申请不一致；已阻止派发');
   }

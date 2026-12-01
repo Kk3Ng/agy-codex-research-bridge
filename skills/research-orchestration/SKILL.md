@@ -13,6 +13,8 @@ description: 在用户主动发起的科研任务中，提出可证伪假设，�
 
 用户要求切换模型、思考强度或读写模式时，在上一轮和排队任务结束后对原 Worker 调用 `codex_worker` 的 `configure`，只传需要修改的字段。核对返回的 Thread ID 和设置，再提交下一轮。项目写入与 GPU 可见性分别通过 `codex_health.allowWrite` 和 `allowGpu` 查看。
 
+用户选择“帮我批准”时，先检查本项目的 `allowWrite` 和 `allowAutoReview`，再对原 Worker 设置 `mode: "workspace-write"` 和 `approvalsReviewer: "auto_review"`。Codex 原生审查器处理符合条件的请求。切回只读只需设置 `mode: "read-only"`。若只想改回人工审批且保留写入，可单独设置 `approvalsReviewer: "user"`。
+
 1. 记录待回答的问题、可使用的数据与算力、停止条件、允许写入的目录。缺少数据或 GPU 授权时，先做文献或 CPU 小样本验证。若缺少预算，采用可逆的小规模默认，先进行一轮查新和最小验证，给出继续所需资源。
 2. 提出至少两个机制不同且具有依据的假设。为每个假设写清预测、反例、最低成本实验、评价指标及失败阈值。理论上有疑点时，用低成本实验来判别。只有有据可查的论文、代码或实验能支持“已被完成”。
 3. 调用 `codex_health` 检查 ChatGPT 登录、可用模型、effort、目录、并发及暂停状态。用户指定模型时精确匹配；否则优先选择目录中可用的 Astra，并按任务复杂度选择其实际支持的 effort。模型不可用时报告并等候选择。
