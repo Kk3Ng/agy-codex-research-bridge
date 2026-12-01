@@ -1,6 +1,8 @@
 # AGY–Codex Research Bridge
 
-让 Google Antigravity Desktop（AGY）里的 Gemini 通过本地 MCP，把文献查新、实验和独立复验交给多个原生 Codex Worker。每个 Worker 都保留自己的研究目录和会话。你可以让 Gemini 读回结果，再把后续问题交给做过该实验的同一个 Worker。
+🌉 「昨天那组实验，再跑一次会怎样？」在 Google Antigravity Desktop（AGY）里问 Gemini，它可以通过本机的 MCP 桥，让做过实验的 Codex Worker 接着旧对话查记录，再请另一位独立复跑。等两份结果回来，你还能追问一句「咦，第三行怎么不一样？」
+
+“What happens if we run yesterday’s experiment again?” Ask Gemini in Antigravity Desktop. Through a local MCP server, it can send one Codex worker back to its original thread and ask another to rerun the experiment independently. When the results come back, take the next question straight to the worker that did the run.
 
 ## 快速开始
 
