@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { redact, type ApprovalsReviewer } from './config.ts';
+import { redact, type ApprovalsReviewer, type WorkerSpeed } from './config.ts';
 
 export type Worker = {
   id: string;
@@ -10,6 +10,7 @@ export type Worker = {
   cwd: string;
   model: string;
   effort: string;
+  speed: WorkerSpeed | null;
   mode: string;
   approvalsReviewer: ApprovalsReviewer;
   closed: number;
@@ -32,7 +33,7 @@ export type Task = {
   usage: string | null;
   stopReason: string | null;
 };
-export type WorkerSettings = Pick<Worker, 'model' | 'effort' | 'mode' | 'approvalsReviewer'>;
+export type WorkerSettings = Pick<Worker, 'model' | 'effort' | 'speed' | 'mode' | 'approvalsReviewer'>;
 export const finished = ['completed', 'interrupted', 'failed'];
 export class Store {
   db: DatabaseSync;
@@ -90,9 +91,12 @@ export class Store {
       );
     }
     this.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('codexHome',?)").run(codexHome);
-    if (!this.db.prepare('PRAGMA table_info(workers)').all().some((column) => column.name === 'approvalsReviewer')) {
+    const columns = this.db.prepare('PRAGMA table_info(workers)').all().map(column => column.name);
+    if (!columns.includes('approvalsReviewer')) {
       this.db.exec("ALTER TABLE workers ADD COLUMN approvalsReviewer TEXT NOT NULL DEFAULT 'user' CHECK (approvalsReviewer IN ('user','auto_review'))");
     }
+    if (!columns.includes('speed'))
+      this.db.exec("ALTER TABLE workers ADD COLUMN speed TEXT CHECK (speed IN ('normal','fast'))");
     this.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('resumeThread',?)").run(resumeThread ?? '');
     this.db.exec("UPDATE tasks SET state='uncertain' WHERE state IN ('starting','running','stopping')");
     this.db.exec("UPDATE tasks SET state='queued' WHERE state='preparing'");
@@ -119,7 +123,7 @@ export class Store {
   }
   pendingSettings(id: string): WorkerSettings | null {
     const row = this.db.prepare('SELECT settings FROM pending_worker_settings WHERE worker=?').get(id);
-    return row ? JSON.parse(String(row.settings)) : null;
+    return row ? { speed: null, ...JSON.parse(String(row.settings)) } : null;
   }
   task(id: string) {
     const t = this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Task | undefined;

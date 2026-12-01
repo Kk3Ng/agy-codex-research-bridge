@@ -33,6 +33,8 @@ npm run setup -- --project "<AGY 项目绝对路径>"
 
 直接告诉 AGY「这轮照常跑，下一轮把思考强度调到 xhigh」或「打开项目 GPU，新任务默认限时 20 分钟」。忙碌时桥接会记住请求，沿用原 Thread。GPU 在本项目的活动执行结束后切换，此过程保持 MCP 连接。[工具参数](docs/tools.md)
 
+也可以说「下一轮切 Fast，思考强度照旧」或「切回 Normal」。可用速度由当前账号的模型目录决定，Fast 会消耗更多订阅额度。[Codex 速度说明](https://learn.chatgpt.com/docs/agent-configuration/speed)
+
 ## 已验证的边界
 
 Windows 已在 AGY Desktop 的 Gemini 会话中完成两轮真实委派，验证了项目专属服务、同一 Codex 对话切换 effort 及跨轮记忆。官方 MCP SDK 另行验证了服务重连后切模型和复用已有任务。macOS 尚待实机验收。[验收报告](docs/testing.md)

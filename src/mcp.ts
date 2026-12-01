@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { Bridge } from './bridge.ts';
-import { approvalsReviewer, message, runtimeChanges } from './config.ts';
+import { approvalsReviewer, message, runtimeChanges, workerSpeed } from './config.ts';
 
 export function mcp(bridge: Bridge) {
   const server = new McpServer(
@@ -55,19 +55,21 @@ export function mcp(bridge: Bridge) {
       cwd: text.optional(),
       model: text,
       effort: text,
+      speed: workerSpeed.optional(),
       mode: z.enum(['read-only', 'workspace-write']).default('read-only'),
       approvalsReviewer: approvalsReviewer.default('user'),
     },
-    (v) => bridge.create(v.worker, v.cwd ?? bridge.config.roots[0], v.model, v.effort, v.mode, v.approvalsReviewer),
+    (v) => bridge.create(v.worker, v.cwd ?? bridge.config.roots[0], v.model, v.effort, v.mode, v.approvalsReviewer, v.speed),
   );
   register(
     'codex_worker',
-    '用 configure 调整原 Worker 的模型、effort、mode 或 approvalsReviewer。when 设为 next-turn 可在忙碌时保存，新设置用于下一次派发。帮我批准使用 workspace-write 和 auto_review。',
+    '用 configure 调整原 Worker 的模型、effort、speed、mode 或 approvalsReviewer。速度取 fast 或 normal。when 设为 next-turn 可在忙碌时保存，新设置用于下一次派发。帮我批准使用 workspace-write 和 auto_review。',
     {
       action: z.enum(['list', 'get', 'resume', 'close', 'configure']),
       worker: name.optional(),
       model: text.optional(),
       effort: text.optional(),
+      speed: workerSpeed.optional(),
       mode: z.enum(['read-only', 'workspace-write']).optional(),
       approvalsReviewer: approvalsReviewer.optional(),
       when: z.enum(['idle', 'next-turn']).optional(),
@@ -75,7 +77,7 @@ export function mcp(bridge: Bridge) {
     (v) => {
       if (v.action !== 'list' && !v.worker) throw Error('需要 worker');
       if (v.action === 'configure') return bridge.configure(v.worker!, v, v.when);
-      if (v.model || v.effort || v.mode || v.approvalsReviewer || v.when) throw Error('修改配置请使用 configure');
+      if (v.model || v.effort || v.speed || v.mode || v.approvalsReviewer || v.when) throw Error('修改配置请使用 configure');
       return bridge.worker(v.action, v.worker);
     },
   );

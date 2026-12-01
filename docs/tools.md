@@ -6,8 +6,8 @@
 |---|---|---|
 | codex_health | expectedProject? | 传入当前 AGY 项目文件夹的绝对路径，匹配后才读取账号和模型。projectDir 是注册项目，defaultCwd 是 Worker 默认研究目录，resumeThread 是指定的旧 Thread ID。旧式隔离安装的 projectDir 为 null |
 | codex_settings | expectedProject?, changes? | 省略 changes 查询项目运行参数。可修改 gpuEnabled、maxConcurrent、maxQueue、defaultTaskSeconds，更新在本项目状态库持久保存 |
-| codex_create_worker | worker, cwd?, model, effort, mode?, approvalsReviewer? | 默认使用 defaultCwd、read-only 和 user。旧对话模式绑定指定 ID，只允许一个 Worker 名称。相同名称和参数可重试 |
-| codex_worker | action, worker?, model?, effort?, mode?, approvalsReviewer?, when? | get 返回配置、pendingSettings 和最近 20 项任务。configure 支持 when 为 idle 或 next-turn；保留原 Thread ID |
+| codex_create_worker | worker, cwd?, model, effort, speed?, mode?, approvalsReviewer? | 默认使用 defaultCwd、read-only 和 user。省略 speed 沿用原生设置。旧对话模式绑定指定 ID，只允许一个 Worker 名称。相同名称和参数可重试 |
+| codex_worker | action, worker?, model?, effort?, speed?, mode?, approvalsReviewer?, when? | get 返回配置、pendingSettings 和最近 20 项任务。configure 支持 when 为 idle 或 next-turn；保留原 Thread ID |
 | codex_submit | assignments 数组 | 每项含 worker、key、prompt，可选 timeoutSeconds。整个批次原子入库，返回各任务 ID，允许异步派发；每个 Worker 内 FIFO |
 | codex_wait | tasks, ms? | 等到任一任务终态、未知或需审批；返回全部请求任务的状态。默认 15000 ms，范围 0–30000。ms=0 立即查询。取消等待不会取消任务 |
 | codex_result | task, view?, offset?, limit? | summary 默认，含状态、摘要、证据、问题、产物和官方用量。full 按 JS 字符串索引分页最终文本；events 用递增 seq 游标；artifacts 用行偏移。next=null 表示本页到底 |
@@ -22,6 +22,8 @@
 ```json
 {"action":"configure","worker":"projectk-main","effort":"xhigh"}
 ```
+
+切换生成速度可单独传 `speed: "fast"` 或 `speed: "normal"`。可选值见 `codex_health.models[].speeds`。未指定过的 Worker 返回 `speed: null`，桥接会沿用原生会话设置。
 
 可同时指定多个字段，省略的字段沿用已有或预约的设置。模型组合来自 `codex_health.models`，写模式要求项目已启用 `allowWrite` 并满足目录隔离。默认 `when: "idle"` 要求 Worker 空闲。用 `when: "next-turn"` 可在忙碌时保存请求，下一次派发会先回读原生设置。当前原生 Turn 继续执行。已关闭的 Worker 在下次 resume 时核对设置。活动原生 Goal 需先结束。
 

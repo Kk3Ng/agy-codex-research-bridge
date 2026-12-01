@@ -1,5 +1,5 @@
 import type { AppClient, Wire, Protocol } from './protocol.ts';
-import { checkedPath, inside, workspace, type Config } from './config.ts';
+import { checkedPath, inside, workspace, type Config, type WorkerSpeed } from './config.ts';
 import type { Worker } from './store.ts';
 import path from 'node:path';
 export async function account(app: AppClient) {
@@ -15,6 +15,8 @@ export async function catalog(app: AppClient) {
       default: m.isDefault,
       defaultEffort: m.defaultReasoningEffort,
       efforts: m.supportedReasoningEfforts.map((e: Wire) => e.reasoningEffort) as string[],
+      speeds: m.serviceTiers?.some((t: Wire) => t.id === 'priority' || t.id === 'fast') ||
+        m.additionalSpeedTiers?.includes('fast') ? ['normal', 'fast'] : ['normal'],
       subagents: m.multiAgentVersion ?? null,
     });
   }
@@ -54,11 +56,16 @@ export function taskInput(prompt: string, id: string) {
     { type: 'text', text: '[research-task ' + id + ']\n' + safety + '\n' + report + '\n\n' + prompt },
   ];
 }
-type ThreadSettings = Pick<Worker, 'cwd' | 'model' | 'effort' | 'mode' | 'approvalsReviewer'>;
+const serviceTiers = { normal: 'default', fast: 'priority' } as const;
+function speedOverride(speed: WorkerSpeed | null) {
+  return speed ? { serviceTier: serviceTiers[speed] } : {};
+}
+type ThreadSettings = Pick<Worker, 'cwd' | 'model' | 'effort' | 'speed' | 'mode' | 'approvalsReviewer'>;
 export function threadParams(w: ThreadSettings, goals = true) {
   return {
     cwd: w.cwd,
     model: w.model,
+    ...speedOverride(w.speed),
     modelProvider: 'openai',
     sandbox: w.mode,
     approvalPolicy: 'on-request',
@@ -74,9 +81,10 @@ export function threadParams(w: ThreadSettings, goals = true) {
     },
   };
 }
-export function turnPermissions(w: Pick<Worker, 'cwd' | 'mode' | 'approvalsReviewer'>) {
+export function turnPermissions(w: Pick<Worker, 'cwd' | 'mode' | 'approvalsReviewer' | 'speed'>) {
   return {
     cwd: w.cwd,
+    ...speedOverride(w.speed),
     approvalPolicy: 'on-request',
     approvalsReviewer: w.approvalsReviewer,
     sandboxPolicy:
@@ -104,6 +112,8 @@ export function verifyThread(
   r: Wire,
   thread?: string,
 ) {
+  if (w.speed && r.serviceTier !== serviceTiers[w.speed] && !(w.speed === 'fast' && r.serviceTier === 'fast'))
+    throw Error('原生 Thread 回读的速度档位与申请不一致；已阻止派发');
   if (
     !r.thread?.id ||
     (thread && r.thread.id !== thread) ||

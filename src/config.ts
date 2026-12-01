@@ -15,6 +15,8 @@ export function projectServerName(project: string) {
 export const threadId = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
 export const approvalsReviewer = z.enum(['user', 'auto_review']);
 export type ApprovalsReviewer = z.infer<typeof approvalsReviewer>;
+export const workerSpeed = z.enum(['normal', 'fast']);
+export type WorkerSpeed = z.infer<typeof workerSpeed>;
 export const runtimeChanges = z.object({
   gpuEnabled: z.boolean().optional(),
   maxConcurrent: z.number().int().min(1).max(32).optional(),

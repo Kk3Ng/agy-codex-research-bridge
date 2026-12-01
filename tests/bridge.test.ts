@@ -37,6 +37,7 @@ class Fake extends AppClient {
       case 'model/list':
         return { data: ['fixture', 'alternate'].map((model) => ({
           model, supportedReasoningEfforts: ['high', 'xhigh'].map((reasoningEffort) => ({ reasoningEffort })),
+          serviceTiers: model === 'fixture' ? [{ id: 'priority', name: 'Fast' }] : [],
         })) };
       case 'thread/start':
       case 'thread/resume': {
@@ -229,6 +230,42 @@ describe('调度及原生会话', () => {
     expect(app.calls.filter(c => c.name === 'turn/start').at(-1)?.p).toMatchObject({
       threadId: w.thread, effort: 'xhigh', sandboxPolicy: { type: 'workspaceWrite' } });
     expect(await b.worker('get', 'a')).toMatchObject({ pendingSettings: null, effort: 'xhigh' });
+  });
+  it('速度默认继承，原线程可从 Fast 预约切回 Normal，模型和思考强度独立', async () => {
+    const w = await create();
+    expect(w.speed).toBeNull();
+    expect(app.settings.get(w.thread)).not.toHaveProperty('serviceTier');
+    await expect(b.configure('a', { model: 'alternate', speed: 'fast' })).rejects.toThrow('速度');
+    expect(await b.configure('a', { speed: 'fast' })).toMatchObject({ thread: w.thread, model: w.model, effort: 'high', speed: 'fast' });
+    expect(app.settings.get(w.thread)?.serviceTier).toBe('priority');
+    const first = await running(submit().id);
+    expect(app.calls.findLast(c => c.name === 'turn/start')?.p.serviceTier).toBe('priority');
+    await b.configure('a', { speed: 'normal' }, 'next-turn');
+    expect(await b.worker('get', 'a')).toMatchObject({ speed: 'fast', pendingSettings: { speed: 'normal' } });
+    app.end(w.thread, first.turn!, 'ok');
+    await b.stop();
+    b = new Bridge(cfg, app, proto);
+    await running(submit('a', 'second').id);
+    expect(app.calls.findLast(c => c.name === 'turn/start')?.p).toMatchObject({ threadId: w.thread, effort: 'high', serviceTier: 'default' });
+    expect(await b.worker('get', 'a')).toMatchObject({ speed: 'normal', pendingSettings: null });
+  });
+  it('原生回读忽略速度时拒绝派发，旧数据库及旧预约均沿用原生速度', async () => {
+    const w = await create();
+    b.store.db.exec('ALTER TABLE workers DROP COLUMN speed');
+    b.store.db.prepare('INSERT INTO pending_worker_settings(worker,settings) VALUES(?,?)')
+      .run(w.id, JSON.stringify({ model:w.model, effort:'xhigh', mode:w.mode, approvalsReviewer:w.approvalsReviewer }));
+    await b.stop();
+    b = new Bridge(cfg, app, proto);
+    expect(b.store.worker(w.id).speed).toBeNull();
+    expect(b.store.pendingSettings(w.id)?.speed).toBeNull();
+    const original = app.call.bind(app);
+    vi.spyOn(app, 'call').mockImplementation(async (name, p = {}) => {
+      const response = await original(name, p);
+      return name === 'thread/resume' ? { ...response, serviceTier: 'default' } : response;
+    });
+    await expect(b.configure(w.id, { speed:'fast' })).rejects.toThrow('速度档位');
+    expect(b.store.worker(w.id).speed).toBeNull();
+    expect(app.calls.some(c => c.name === 'turn/start')).toBe(false);
   });
   it('GPU 在共享进程的任务结束后切换，排队任务使用新设置，并支持取消和恢复', async () => {
     cfg.allowGpuControl = true;
@@ -683,7 +720,10 @@ describe('调度及原生会话', () => {
       });
       expect(created.isError).toBeFalsy();
       expect(JSON.parse((created.content as { text: string }[])[0].text).cwd).toBe(cfg.roots[0]);
-      expect((await call('codex_worker', { action: 'configure', worker: 'a', effort: 'xhigh' })).isError).toBeFalsy();
+      const fast = await call('codex_worker', { action: 'configure', worker: 'a', effort: 'xhigh', speed: 'fast' });
+      expect(fast.isError).toBeFalsy();
+      expect(JSON.parse((fast.content as { text: string }[])[0].text)).toMatchObject({ effort: 'xhigh', speed: 'fast' });
+      expect((await call('codex_worker', { action: 'configure', worker: 'a', speed: 'turbo' })).isError).toBe(true);
       expect((await call('codex_worker', { action: 'get', worker: 'a', effort: 'high' })).isError).toBe(true);
       app.early = true;
       const submitted = await call('codex_submit', {

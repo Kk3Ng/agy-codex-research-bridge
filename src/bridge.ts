@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { AppClient, RpcError, type Protocol, type Wire } from './protocol.ts';
-import { checkedPath, overlaps, message, redact, runtimeChanges, workspace, type ApprovalsReviewer, type Config, type RuntimeChanges } from './config.ts';
+import { checkedPath, overlaps, message, redact, runtimeChanges, workspace, type ApprovalsReviewer, type Config, type RuntimeChanges, type WorkerSpeed } from './config.ts';
 import {
   account,
   catalog,
@@ -258,9 +258,10 @@ export class Bridge {
       throw new Precondition('自动审批需要项目启用 allowAutoReview，并使用已授权的 workspace-write 模式');
     if (w.approvalsReviewer !== 'auto_review' && w.approvalsReviewer !== 'user') throw new Precondition('未知审批人');
   }
-  private async checkModel(model: string, effort: string) {
+  private async checkModel(model: string, effort: string, speed: WorkerSpeed | null) {
     const m = (await catalog(this.app)).find((v) => v.model === model);
     if (!m?.efforts.includes(effort)) throw Error('模型或 effort 不可用；请查看 codex_health 的模型目录');
+    if (speed && !m.speeds.includes(speed)) throw Error('当前账号的该模型不支持请求的速度，请查看 codex_health.models 的 speeds');
   }
   private hasWork(w: Worker) {
     return w.goalSlot || this.store.db.prepare(
@@ -284,9 +285,9 @@ export class Bridge {
     )
       throw new Precondition('工作目录重叠；请使用独立目录或 Git worktree');
   }
-  create(id: string, cwd: string, model: string, effort: string, mode: string, approvalsReviewer: ApprovalsReviewer = 'user') {
+  create(id: string, cwd: string, model: string, effort: string, mode: string, approvalsReviewer: ApprovalsReviewer = 'user', speed: WorkerSpeed | null = null) {
     return this.serial(async () => {
-      const w = { id, cwd: workspace(this.config, cwd), model, effort, mode, approvalsReviewer };
+      const w = { id, cwd: workspace(this.config, cwd), model, effort, speed, mode, approvalsReviewer };
       this.validate(w);
       this.isolation(w);
       const existing = this.store.workers().find((v) => v.id === id);
@@ -295,6 +296,7 @@ export class Bridge {
           existing.cwd !== w.cwd ||
           existing.model !== model ||
           existing.effort !== effort ||
+          existing.speed !== speed ||
           existing.mode !== mode ||
           existing.approvalsReviewer !== approvalsReviewer
         )
@@ -302,7 +304,7 @@ export class Bridge {
         return existing;
       }
       await this.checkAuth();
-      await this.checkModel(model, effort);
+      await this.checkModel(model, effort, speed);
       const target = this.config.resumeThread;
       if (target) {
         if (this.store.workers().some((v) => v.thread === target))
@@ -322,8 +324,8 @@ export class Bridge {
         throw e;
       }
       this.store.db
-        .prepare('INSERT INTO workers(id,thread,cwd,model,effort,mode,approvalsReviewer) VALUES(?,?,?,?,?,?,?)')
-        .run(id, r.thread.id, w.cwd, model, effort, mode, approvalsReviewer);
+        .prepare('INSERT INTO workers(id,thread,cwd,model,effort,speed,mode,approvalsReviewer) VALUES(?,?,?,?,?,?,?,?)')
+        .run(id, r.thread.id, w.cwd, model, effort, speed, mode, approvalsReviewer);
       this.loaded.add(id);
       return this.store.worker(id);
     });
@@ -372,8 +374,8 @@ export class Bridge {
     }
     try {
       this.store.tx(() => {
-        this.store.db.prepare('UPDATE workers SET model=?,effort=?,mode=?,approvalsReviewer=? WHERE id=?')
-          .run(next.model, next.effort, next.mode, next.approvalsReviewer, w.id);
+        this.store.db.prepare('UPDATE workers SET model=?,effort=?,speed=?,mode=?,approvalsReviewer=? WHERE id=?')
+          .run(next.model, next.effort, next.speed, next.mode, next.approvalsReviewer, w.id);
         this.store.db.prepare('DELETE FROM pending_worker_settings WHERE worker=?').run(w.id);
       });
     } catch (e) {
@@ -390,13 +392,14 @@ export class Bridge {
       const next: WorkerSettings = {
         model: changes.model ?? prior.model,
         effort: changes.effort ?? prior.effort,
+        speed: changes.speed ?? prior.speed,
         mode: changes.mode ?? prior.mode,
         approvalsReviewer: changes.approvalsReviewer ?? (changes.mode === 'read-only' ? 'user' : prior.approvalsReviewer),
       };
-      if (!changes.model && !changes.effort && !changes.mode && !changes.approvalsReviewer)
-        throw Error('请指定 model、effort、mode 或 approvalsReviewer');
+      if (!changes.model && !changes.effort && !changes.speed && !changes.mode && !changes.approvalsReviewer)
+        throw Error('请指定 model、effort、speed、mode 或 approvalsReviewer');
       this.validate({ ...w, ...next });
-      if (w.model === next.model && w.effort === next.effort && w.mode === next.mode &&
+      if (w.model === next.model && w.effort === next.effort && w.speed === next.speed && w.mode === next.mode &&
           w.approvalsReviewer === next.approvalsReviewer) {
         if (pending) this.store.db.prepare('DELETE FROM pending_worker_settings WHERE worker=?').run(id);
         return w;
@@ -406,7 +409,7 @@ export class Bridge {
       this.reconfiguring.add(id);
       try {
         await this.checkAuth();
-        await this.checkModel(next.model, next.effort);
+        await this.checkModel(next.model, next.effort, next.speed);
         if (when === 'next-turn' && this.hasWork(w)) {
           this.isolation({ ...w, ...next });
           this.store.db.prepare('INSERT OR REPLACE INTO pending_worker_settings(worker,settings) VALUES(?,?)')

@@ -151,6 +151,7 @@ else {
   if (current !== bundled.toString().replace(/\r\n/g, '\n')) {
     // 只升级与已发布版本完全一致的 Skill。
     const bundledVersions = [
+      '10963d8c7d83af7d03fc0f3cf43b3f4b52b0bb6c70e6007bd37568dfccfb609c',
       'fb2db4b4f2e6db0e64f78c1fd39819b73111d07b54c68a4123b89be8b9d071ae',
       'b11dbf849b0695bf618586eba8551c619e40b5b9ac733c544858c7fdf6354e2a',
       'd20b3019ff307a0e4e53c377c851da9f3ef0ee01ade0592782bc97cc7b64b3a6',
