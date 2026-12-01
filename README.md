@@ -6,6 +6,16 @@
 
 **Does Codex speak fluent stack trace? Running low on Gemini quota?** Talk it through with Gemini in Antigravity and send the hands-on work to Codex. The local MCP bridge lets Codex read the code, track down the error and run the tests on your Codex quota. Gemini handles the conversation and explains the result in plain language, right where you asked.
 
+## 为什么把 Gemini 和 Codex 接在一起？
+
+自己开两个窗口也能配合，麻烦出在第二轮。你把报错贴给 Gemini，它建议检查一个函数。你切回 Codex，让它读文件、跑测试，再把一大段输出搬回来。等你想追问「修完之后，原来的用例还过吗？」又要解释刚才改的是哪个文件。桥接把这趟来回交给本地 MCP，你继续待在同一个 AGY 对话里。
+
+- **想听明白，也想把活干完。** 让 Gemini 把目标聊清楚，让 Codex 在选定的项目目录读代码、跑命令、看测试结果。需要修改文件时，可以给这个项目开启写权限。最后让 Gemini 把结果和下一步讲给你听。
+- **舍不得把 Gemini 额度花在长日志上。** 你可以让 Codex 在自己的 Thread 里排查失败原因，只把结论和关键输出交回。Gemini 的对话和调度仍用 Gemini 的额度，Codex 执行任务用已登录的 Codex 账号额度。适合两边都在用、想把各自额度花在擅长环节的人。
+- **昨天已经聊了很久。** 可以指定已有的本机 Codex Thread 继续，保留那段排查思路。需要第二份独立结果时，也可以另开 Worker 复验，让 Gemini 把两份结果摆在一起解释。
+
+**Why connect the two?** In a two-window workflow, you end up carrying the stack trace, the proposed fix and the next test result from one chat to the other. The bridge lets Gemini delegate work to Codex in the project directory and read back the result. A worker can keep troubleshooting in its own thread and return just the evidence you asked for. Gemini still uses its allowance to talk and coordinate. Codex uses its own account allowance for the delegated work. Resume an existing Codex thread when its history matters, or give an independent check to a fresh worker.
+
 ## 快速开始
 
 准备好 Antigravity Desktop、Node.js 24.14 或更高版本（含 npm）及支持 App Server 的官方 Codex。在桥接仓库安装依赖，然后将桥接注册到你在 AGY 中打开的研究项目。
