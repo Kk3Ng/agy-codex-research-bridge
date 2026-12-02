@@ -49,10 +49,11 @@ export function setupGlobal(args: string[]) {
   const { values } = parseArgs({ args, options: {
     global: { type: 'boolean' }, help: { type: 'boolean' }, codex: { type: 'string' },
     'allow-write': { type: 'boolean' }, 'allow-auto-review': { type: 'boolean' },
+    'allow-desktop-delivery': { type: 'boolean' },
     'migrate-project': { type: 'string' },
   } });
   if (values.help) {
-    console.log('node scripts/setup.ts --global [--codex 原生可执行文件] [--allow-write] [--allow-auto-review] [--migrate-project 已安装的AGY项目路径]');
+    console.log('node scripts/setup.ts --global [--codex 原生可执行文件] [--allow-desktop-delivery] [--allow-write] [--allow-auto-review] [--migrate-project 已安装的AGY项目路径]');
     return;
   }
   const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
@@ -76,6 +77,7 @@ export function setupGlobal(args: string[]) {
     } catch { throw Error('找不到原生 Codex，请传 --codex 加绝对路径'); }
   }
   const settings = globalSettings.parse({ ...saved.data, codex: realpathSync.native(binary),
+    ...(values['allow-desktop-delivery'] ? { allowDesktopDelivery: true } : {}),
     ...(values['allow-write'] ? { allowWrite: true } : {}),
     ...(values['allow-auto-review'] ? { allowAutoReview: true } : {}) });
   if (settings.allowAutoReview && !settings.allowWrite) throw Error('--allow-auto-review 需要先启用 --allow-write');

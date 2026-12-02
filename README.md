@@ -18,14 +18,14 @@
 
 ## 快速开始
 
-**想在任意 AGY 聊天里接着已有的 Codex 对话做？** 在桥接仓库运行下面两行，重载一次 AGY 的 MCP 服务，然后把对话链接贴给 Gemini。每个聊天都可以选自己的链接。添加 `--allow-write --allow-auto-review` 会让新目标默认在所选项目内写入，并使用 Codex「帮我批准」。省略两个开关时首次安装默认为只读。
+**想让 Gemini 派活，自己留在 Codex 窗口看进度？** 在桥接仓库运行下面两行，重载一次 AGY 的全局 MCP，然后把原对话链接贴给 Gemini。消息会送进原聊天，桌面照常显示进度，你可以继续追问或处理审批。Codex 正忙时会在后续轮次处理消息，使用这条聊天当前的模型和权限。
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
-npm run setup -- --global --allow-write --allow-auto-review
+npm run setup -- --global --allow-desktop-delivery
 ```
 
-> 使用 agy-codex-global，接着 codex://threads/<UUID> 工作。先告诉我目标目录，再用我指定的模型执行这个聊天里的任务。
+> 把这项任务发到 codex://threads/<UUID>：跑一下刚才讨论的测试，把第一个失败的原因告诉我。我在 Codex 里看。
 
 已有项目服务时，可以在上面的命令末尾加 `--migrate-project "<AGY 项目目录>"`，保留绑定过的 Worker、任务记录和授权。具体用法见[全局安装](docs/install.md#全局安装)。
 
@@ -69,7 +69,7 @@ Windows 已在 AGY Desktop 的 Gemini 会话中完成两轮真实委派，验证
 | 入口 | 用途 |
 |---|---|
 | [架构设计](docs/architecture.md) · [能力矩阵](docs/capabilities.md) | 调度、恢复、信任边界和依据 |
-| [接口手册](docs/tools.md) | 9 个 MCP 工具、状态和错误处理 |
+| [接口手册](docs/tools.md) | 桌面投递、Worker 工具、状态和错误处理 |
 | [合规与限制](docs/compliance.md) | 订阅、数据传递、审批及本地执行边界 |
 | [科研 Skill](skills/research-orchestration/SKILL.md) · [任务示例](examples/aigc-iqa.md) | 查新、实验、独立复验和停止条件 |
 | [变更记录](CHANGELOG.md) | 版本范围 |

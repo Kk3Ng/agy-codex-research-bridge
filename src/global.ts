@@ -5,7 +5,8 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { z } from 'zod';
 import { Bridge } from './bridge.ts';
 import { AppClient, inspectProtocol, type Protocol } from './protocol.ts';
-import { defaultWorkerHome, desktopHome, overlaps, parseThreadLink, readConfig, validateConfig, type Config } from './config.ts';
+import { defaultWorkerHome, desktopHome, overlaps, parseThreadLink, readConfig, validateConfig, workspace, type Config } from './config.ts';
+import { deliverMessage, type DesktopMessage } from './desktop-delivery.ts';
 import type { GlobalRoutes, Target } from './mcp.ts';
 
 export const globalName = 'agy-codex-global';
@@ -19,6 +20,7 @@ export const globalSettings = z.object({
   }).strict()).default([]),
   allowWrite: z.boolean().default(false),
   allowAutoReview: z.boolean().default(false),
+  allowDesktopDelivery: z.boolean().default(false),
 }).strict();
 export function readGlobal(file: string) {
   return globalSettings.parse(JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
@@ -57,36 +59,54 @@ export class GlobalBridge implements GlobalRoutes {
     }
     return result;
   }
-  private async open(key: string, thread: string | undefined, project: string | undefined) {
+  get allowDesktopDelivery() { return this.settings.allowDesktopDelivery; }
+  private profileFor(thread: string | undefined, project: string | undefined) {
     // 只读取安装器显式登记的私有配置。工作目录内的文件不能给全局服务增加权限。
     const saved = this.settings.profiles.find(p => thread ? p.threadId === thread :
       !p.threadId && projectKey(p.projectDir) === projectKey(project!));
     const profile = saved ? readConfig(saved.file) : undefined;
     if (saved && (profile?.resumeThread !== saved.threadId || !profile?.projectDir ||
         path.relative(saved.projectDir, profile.projectDir) !== '')) throw Error('已迁移项目的配置目标有变，请核对私有配置');
+    return profile;
+  }
+  private async threadDirectory(app: AppClient, threadId: string) {
+    const { thread } = await app.call('thread/read', { threadId, includeTurns: false });
+    if (thread?.id !== threadId || thread.ephemeral || typeof thread.cwd !== 'string')
+      throw Error('无法确认目标 Codex 对话或其工作目录');
+    return projectPath(thread.cwd);
+  }
+  private targetConfig(key: string, app: AppClient, cwd: string): Config {
+    if ([path.join(homedir(), '.gemini'), path.join(homedir(), '.hybrid-research-swarm'),
+      path.dirname(this.file), ...this.settings.profiles.map(p => path.dirname(p.file))].some(p => overlaps(p, cwd)))
+      throw Error('请选择研究项目目录，桥接与 AGY 的配置目录不可作为项目');
+    return validateConfig({
+      codex: app.binary, codexHome: app.codexHome, resumeThread: app.resumeThread,
+      stateDir: path.join(path.dirname(this.file), 'targets', createHash('sha256').update(key).digest('hex')),
+      projectDir: cwd, roots: [cwd], maxConcurrent: app.resumeThread ? 1 : 2,
+      allowWrite: this.settings.allowWrite, allowAutoReview: this.settings.allowAutoReview,
+    }, this.file);
+  }
+  async sendDesktop(input: DesktopMessage) {
+    if (!this.allowDesktopDelivery || this.stopping) throw Error('全局桌面投递未启用或服务正在关闭');
+    const thread = parseThreadLink(input.threadId);
+    const profile = this.profileFor(thread, undefined);
+    const app = new AppClient(profile?.codex ?? this.settings.codex, profile?.codexHome ?? desktopHome(), thread, false, true);
+    try {
+      const cwd = await this.threadDirectory(app, thread);
+      if (input.expectedProject && path.relative(cwd, projectPath(input.expectedProject)) !== '')
+        throw Error('原对话的工作目录与 expectedProject 不一致');
+      const cfg = profile ?? this.targetConfig('thread:' + thread, app, cwd);
+      workspace(cfg, cwd);
+      return await deliverMessage(app, cfg.stateDir, thread, input.key, input.prompt);
+    } finally { await app.stop(); }
+  }
+  private async open(key: string, thread: string | undefined, project: string | undefined) {
+    const profile = this.profileFor(thread, project);
     const home = profile?.codexHome ?? (thread ? desktopHome() : defaultWorkerHome());
     const app = new AppClient(profile?.codex ?? this.settings.codex, home, thread, profile?.allowGpu);
     let bridge: Bridge | undefined;
     try {
-      let cfg = profile;
-      if (!cfg) {
-        let cwd = project;
-        if (thread) {
-          const reply = await app.call('thread/read', { threadId: thread, includeTurns: false });
-          if (reply.thread?.id !== thread || reply.thread.ephemeral || typeof reply.thread.cwd !== 'string')
-            throw Error('无法确认目标 Codex 对话或其工作目录');
-          cwd = projectPath(reply.thread.cwd);
-        }
-        if (!cwd || [path.join(homedir(), '.gemini'), path.join(homedir(), '.hybrid-research-swarm'),
-          path.dirname(this.file), ...this.settings.profiles.map(p => path.dirname(p.file))].some(p => overlaps(p, cwd!)))
-          throw Error('请选择研究项目目录，桥接与 AGY 的配置目录不可作为项目');
-        cfg = validateConfig({
-          codex: this.settings.codex, codexHome: home, resumeThread: thread,
-          stateDir: path.join(path.dirname(this.file), 'targets', createHash('sha256').update(key).digest('hex')),
-          projectDir: cwd, roots: [cwd], maxConcurrent: thread ? 1 : 2,
-          allowWrite: this.settings.allowWrite, allowAutoReview: this.settings.allowAutoReview,
-        }, this.file);
-      }
+      const cfg = profile ?? this.targetConfig(key, app, thread ? await this.threadDirectory(app, thread) : project!);
       const protocol = await this.protocol(cfg);
       checkMethods(cfg, protocol);
       bridge = new Bridge(cfg, app, protocol);

@@ -31,6 +31,10 @@ it('全局安装可合并空文件、迁移旧项目和重复运行，保留其�
     const original = load(local).mcpServers[projectServerName(project)].args[1];
     setup('--global', '--codex', process.execPath);
     const first = load(registry);
+    const globalFile = first.mcpServers[globalName].args[2];
+    expect(load(globalFile).allowDesktopDelivery).toBe(false);
+    setup('--global', '--allow-desktop-delivery');
+    expect(load(globalFile).allowDesktopDelivery).toBe(true);
     writeFileSync(registry, JSON.stringify({ ...first, flag: 1, mcpServers: { ...first.mcpServers, other: { command: 'keep' } } }));
     const migrate = () => setup('--global', '--migrate-project', project, '--allow-write', '--allow-auto-review');
     migrate();
@@ -61,7 +65,7 @@ it('两个全局 MCP 客户端按指定链接交错接管，空闲释放后可�
   const clients: Client[] = [], routes: GlobalBridge[] = [];
   try {
     for (const p of [path.dirname(file), ...projects, path.join(dir, 'desktop')]) mkdirSync(p);
-    writeFileSync(file, JSON.stringify({ codex: 'codex', allowWrite: true, allowAutoReview: true }));
+    writeFileSync(file, JSON.stringify({ codex: 'codex', allowWrite: true, allowAutoReview: true, allowDesktopDelivery: true }));
     vi.stubEnv('CODEX_HOME', path.join(dir, 'desktop'));
     vi.spyOn(protocol, 'inspectProtocol').mockResolvedValue({ version: 'test', events: new Set(), clientIds: false,
       methods: new Set(['thread/start','thread/name/set','thread/read','thread/turns/list','thread/resume',
@@ -74,6 +78,10 @@ it('两个全局 MCP 客户端按指定链接交错接管，空闲释放后可�
       expect(p.threadId).toBe(this.resumeThread);
       if (name === 'thread/read') return { thread: { id: p.threadId, cwd: projects[ids.indexOf(p.threadId)], status: { type: 'notLoaded' } } };
       if (name === 'thread/turns/list') return { data: [] };
+      if (name === 'thread/queue/add') {
+        expect(this.deliveryOnly).toBe(true);
+        return { queuedSubmission: { id: randomUUID(), clientUserMessageId: p.clientUserMessageId } };
+      }
       if (name === 'thread/unsubscribe') return { status: 'unsubscribed' };
       if (name === 'thread/resume') return { ...p, thread: { id: p.threadId }, reasoningEffort: 'high', sandbox: { type: 'workspaceWrite' } };
       if (name === 'turn/start') {
@@ -126,6 +134,16 @@ it('两个全局 MCP 客户端按指定链接交错接管，空闲释放后可�
     const target = { threadId: ids[0], worker: 'main' };
     await call(0, 'codex_worker', { ...target, action: 'resume', waitForWriterSeconds: 1 });
     await expect(call(1, 'codex_worker', { ...target, action: 'get' })).rejects.toThrow('已有桥接实例');
+    const message = { threadId: 'codex://threads/' + ids[0], expectedProject: projects[0], key: 'round-2', prompt: '请检查实验结果' };
+    const beforeDelivery = calls.length;
+    await expect(call(1, 'codex_send_to_desktop', { ...message, expectedProject: projects[1] })).rejects.toThrow('工作目录');
+    const receipt = await call(1, 'codex_send_to_desktop', message);
+    expect(receipt).toMatchObject({ state: 'accepted', threadId: ids[0] });
+    expect(await call(0, 'codex_send_to_desktop', message)).toEqual(receipt);
+    await expect(call(0, 'codex_send_to_desktop', { ...message, prompt: '另一项任务' })).rejects.toThrow('其他消息');
+    const deliveryCalls = calls.slice(beforeDelivery);
+    expect(deliveryCalls.filter(m => m === 'thread/queue/add')).toHaveLength(1);
+    expect(deliveryCalls.every(m => ['thread/read','thread/queue/add'].includes(m))).toBe(true);
     await call(0, 'codex_worker', { ...target, action: 'close' });
     expect(await call(1, 'codex_worker', { ...target, action: 'get' })).toMatchObject({ thread: ids[0], closed: 1 });
     await expect(call(0, 'codex_health', { threadId: randomUUID() })).rejects.toThrow('工作目录');

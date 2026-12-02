@@ -2,6 +2,8 @@
 
 ## 全局安装
 
+希望桌面一直开着原聊天时，可运行 `node scripts/setup.ts --global --allow-desktop-delivery`（PowerShell 安装脚本用 `-Global -AllowDesktopDelivery`）。在 AGY 重载全局服务后，新工具 `codex_send_to_desktop` 会把任务送入指定原对话。此选项授权沿用桌面当前的模型、权限和审批。Worker 的 allowWrite、GPU 与审批设置只约束桥接启动的 Worker。现有安装重跑会保留设置；撤销投递授权可在私有 global.json 将 allowDesktopDelivery 设为 false 后重载。
+
 运行 `node scripts/setup.ts --global`，在 AGY 的 MCP Servers 中重载服务，或重启一次 AGY。同一用户的各个聊天都可以发现 `agy-codex-global`。安装器合并 `~/.gemini/config/mcp_config.json`，同时安装全局 Skill。可传 `--codex` 指定原生可执行文件。Windows 安装脚本对应 `-Global`。运行 `node scripts/check-install.ts --global` 可检查工具发现，在末尾加对话链接可核对对应目录与权限。[AGY 官方配置位置](https://antigravity.google/docs/customization-discovery/)
 
 聊天里贴一个 Codex 链接即可接续桌面会话。每次工具调用带同一个 `threadId`，支持完整 UUID 或 `codex://threads/<UUID>`。工作目录从该 Thread 的本机记录读取；已迁移目标沿用原配置。需要独立新对话时改用 `projectDir` 传项目绝对路径，并给 Worker 起一个新名称；独立模式沿用专用 Codex 目录及其登录。不同目标有独立任务记录，原生 Thread 忙时请等正在执行的一轮结束。并行修改同一份代码时请使用不同 worktree。

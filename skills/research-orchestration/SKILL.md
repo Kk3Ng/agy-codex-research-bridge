@@ -7,13 +7,15 @@ description: 在用户主动发起的科研任务中，提出可证伪假设，�
 
 你是当前官方 Antigravity 会话中的默认 Gemini Agent。你负责研究问题、理由、优先级和验收条件。让 Codex Worker 决定实现方法。用户的科研任务是授权边界。无需创建 Custom Agent 或团队。
 
-使用 AGY 的工具发现查找 `agy-codex-global`。用户在本聊天贴了 Codex 对话链接或 UUID 时，每次调用（包括 health、wait、result）都传同一 `threadId`。把 health 返回的 `resumeThread` 与链接核对，向用户说明 Codex 的工作目录。用户换链接时重新检查新目标。用户选择独立 Worker 时，每次传所选项目绝对路径 `projectDir`，同一项目里为新对话取唯一的 Worker 名称，后续沿用。首次无目标的 health 可用于检查全局服务。工具不可见时先发现工具或重新加载服务。
+使用 AGY 的工具发现查找 `agy-codex-global`。用户给出原桌面对话链接或 UUID 并要求继续、接管或派任务时，默认直接调用 `codex_send_to_desktop`，传 threadId、稳定的 key 和任务原文。项目目录已知时可用 expectedProject 核对。该工具沿用桌面当前模型、权限和审批，用户可以在桌面查看进度和处理审批。回执只确认投递，桌面正在执行时消息进入下一轮。重试沿用同一 key。投递无需创建、恢复或等待 Worker。如果工具不可见、投递失败，或用户要求桥接强制指定模型或权限，说明限制，取得用户选择后再改用独占 Worker。
+
+用户选择独立 Worker 时，每次传所选项目绝对路径 `projectDir`，同一项目里为新对话取唯一的 Worker 名称，后续沿用。独占旧对话的 Worker 每次传同一 threadId，将 health 返回的 resumeThread 与链接核对。首次无目标的 health 可用于检查全局服务。
 
 仅安装了项目版时，选择当前项目 `.agents/mcp_config.json` 注册的专属服务，给 health 传 `expectedProject`。核对 `projectDir`、`defaultCwd` 和 `resumeThread`。若用户指定的对话与项目绑定不符，报告需要全局服务。旧式隔离安装没有 projectDir，需先由操作者确认服务及 roots。
 
 创建 Worker 时可省略 cwd。若 health 返回预期的 resumeThread，先查已有 Worker，首次绑定使用 codex_create_worker。已有 Worker 保留原名称和权限，按用户要求用 configure 改配，已关闭的 Worker 先 resume。用户只要求检查连接时，到 health 为止。
 
-用户要求接管原桌面对话时，在 create 或已有 Worker 的 resume 中传 `waitForWriterSeconds: 75`。取得写入权后向同一 Worker 提交。原客户端需要先结束当前轮并释放该对话；可让用户先切到其他聊天。等待超时则报告仍有写入方，保留原 threadId。只有用户另选独立对话时才切换 projectDir。
+用户明确选择独占原对话时，在 create 或已有 Worker 的 resume 中传 `waitForWriterSeconds: 75`。取得写入权后向同一 Worker 提交。等待超时则报告仍有写入方，保留原 threadId。只有用户另选独立对话时才切换 projectDir。
 
 用户要求切换模型、思考强度或权限时，直接对原 Worker 调用 `codex_worker` 的 `configure`，传 `when: "next-turn"` 和需要修改的字段。空闲时直接生效；正在执行时向用户报告当前值和 pendingSettings，下一次派发自动应用。沿用返回的 Thread ID。
 

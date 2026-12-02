@@ -77,6 +77,7 @@ export class AppClient extends EventEmitter {
   binary: string;
   readonly codexHome: string;
   readonly resumeThread?: string;
+  readonly deliveryOnly: boolean;
   allowGpu: boolean;
   private rotating?: Promise<void>;
   child?: ChildProcessWithoutNullStreams;
@@ -89,11 +90,13 @@ export class AppClient extends EventEmitter {
   private closing = false;
   private exited?: Promise<void>;
   approval?: (method: string, params: Wire) => Promise<'accept' | 'decline'>;
-  constructor(binary: string, codexHome = defaultWorkerHome(), resumeThread?: string, allowGpu = false) {
+  constructor(binary: string, codexHome = defaultWorkerHome(), resumeThread?: string, allowGpu = false, deliveryOnly = false) {
     super();
     this.binary = binary;
     this.codexHome = codexHome;
     this.resumeThread = resumeThread;
+    if (deliveryOnly && !resumeThread) throw Error('桌面投递需要指定对话');
+    this.deliveryOnly = deliveryOnly;
     this.allowGpu = allowGpu;
   }
   connect(): Promise<Wire> {
@@ -156,6 +159,7 @@ export class AppClient extends EventEmitter {
     try {
       const info = await this.request('initialize', {
         clientInfo: { name: 'hybrid_research_swarm', version: '0.1.0' },
+        ...(this.deliveryOnly ? { capabilities: { experimentalApi: true } } : {}),
       });
       if (typeof info.codexHome !== 'string' || path.relative(home, info.codexHome) !== '') {
         throw Error('App Server 未确认使用 Worker 独立目录');
@@ -172,7 +176,11 @@ export class AppClient extends EventEmitter {
     this.child.stdin.write(JSON.stringify(body) + '\n');
   }
   request(method: string, params: Wire = {}): Promise<Wire> {
-    if (this.resumeThread && /^(thread|turn)\//.test(method) &&
+    if (this.deliveryOnly) {
+      if (method !== 'initialize' && (params.threadId !== this.resumeThread ||
+          !['thread/read', 'thread/queue/add', 'thread/queue/list'].includes(method)))
+        throw Error('桌面投递只允许读取指定对话及操作其消息队列');
+    } else if (this.resumeThread && /^(thread|turn)\//.test(method) &&
         (params.threadId !== this.resumeThread ||
          !['thread/read', 'thread/resume', 'thread/unsubscribe', 'thread/turns/list',
            'turn/start', 'turn/steer', 'turn/interrupt'].includes(method))) {
