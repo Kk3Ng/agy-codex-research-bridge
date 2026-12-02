@@ -72,6 +72,8 @@ export function threadParams(w: ThreadSettings, goals = true) {
     approvalsReviewer: w.approvalsReviewer,
     config: {
       ...(!goals ? { 'features.goals': false } : {}),
+      // 原生档位开关关闭时，两种显式 serviceTier 都会回读 null。仅为选过档位的 Worker 启用。
+      ...(w.speed ? { 'features.fast_mode': true } : {}),
       model_reasoning_effort: w.effort,
       'sandbox_workspace_write.network_access': false,
       'sandbox_workspace_write.writable_roots': [],
@@ -113,7 +115,7 @@ export function verifyThread(
   thread?: string,
 ) {
   if (w.speed && r.serviceTier !== serviceTiers[w.speed] && !(w.speed === 'fast' && r.serviceTier === 'fast'))
-    throw Error('原生 Thread 回读的速度档位与申请不一致；已阻止派发');
+    throw Error(`原生 Thread 回读的速度档位与申请不一致（申请 ${w.speed}，回读 ${JSON.stringify(r.serviceTier) ?? '缺少字段'}）；已阻止派发`);
   if (
     !r.thread?.id ||
     (thread && r.thread.id !== thread) ||

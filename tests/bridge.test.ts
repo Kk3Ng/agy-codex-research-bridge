@@ -235,6 +235,7 @@ describe('调度及原生会话', () => {
     const w = await create();
     expect(w.speed).toBeNull();
     expect(app.settings.get(w.thread)).not.toHaveProperty('serviceTier');
+    expect(app.settings.get(w.thread)?.config).not.toHaveProperty(['features.fast_mode']);
     await expect(b.configure('a', { model: 'alternate', speed: 'fast' })).rejects.toThrow('速度');
     expect(await b.configure('a', { speed: 'fast' })).toMatchObject({ thread: w.thread, model: w.model, effort: 'high', speed: 'fast' });
     expect(app.settings.get(w.thread)?.serviceTier).toBe('priority');
@@ -249,6 +250,26 @@ describe('调度及原生会话', () => {
     expect(app.calls.findLast(c => c.name === 'turn/start')?.p).toMatchObject({ threadId: w.thread, effort: 'high', serviceTier: 'default' });
     expect(await b.worker('get', 'a')).toMatchObject({ speed: 'normal', pendingSettings: null });
   });
+  it.each([['fast', 'priority'], ['normal', 'default']] as const)(
+    '宿主关闭档位功能时，重启后仍在原 Thread 以 %s 派发', async (speed, tier) => {
+      const w = await b.create('a', cfg.roots[0], 'fixture', 'high', 'read-only', 'user', speed);
+      expect(app.settings.get(w.thread)?.config['features.fast_mode']).toBe(true);
+      await b.stop();
+      const restarted = new Fake();
+      restarted.history = app.history;
+      const call = restarted.call.bind(restarted);
+      vi.spyOn(restarted, 'call').mockImplementation(async (method, params = {}) => {
+        const r = await call(method, params);
+        if (method === 'thread/resume' && !params.config?.['features.fast_mode']) return { ...r, serviceTier: null };
+        return r;
+      });
+      b = new Bridge(cfg, restarted, proto);
+      const task = await running(submit().id);
+      expect(task.thread).toBe(w.thread);
+      expect(restarted.calls.find(c => c.name === 'turn/start')?.p).toMatchObject({ threadId: w.thread, serviceTier: tier });
+      restarted.end(w.thread, task.turn!, 'done');
+    },
+  );
   it('原生回读忽略速度时拒绝派发，旧数据库及旧预约均沿用原生速度', async () => {
     const w = await create();
     b.store.db.exec('ALTER TABLE workers DROP COLUMN speed');
