@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { defaultWorkerHome, prepareWorkerHome, redact } from './config.ts';
+import { defaultWorkerHome, desktopWindowsSandbox, prepareWorkerHome, redact } from './config.ts';
 
 // 字段随本机协议版本演进。只在消费字段的边界提取所需信息。
 export type Wire = Record<string, any>;
@@ -243,6 +243,15 @@ export class AppClient extends EventEmitter {
   }
   async call(method: string, params: Wire = {}) {
     await this.connect();
+    if (process.platform === 'win32' && !this.resumeThread && params.sandbox === 'workspace-write' &&
+        (method === 'thread/start' || method === 'thread/resume') && params.config?.['windows.sandbox'] === undefined) {
+      const { config } = await this.request('config/read', { cwd: params.cwd, includeLayers: false });
+      if (config && config.windows?.sandbox == null) {
+        // 独立目录尚未选定后端时，仅继承桌面的 Windows 沙箱实现。工作区与网络仍由本次请求限定。
+        const backend = desktopWindowsSandbox();
+        if (backend) params = { ...params, config: { ...params.config, 'windows.sandbox': backend } };
+      }
+    }
     return this.request(method, params);
   }
   async *pages(method: string, params: Wire = {}): AsyncGenerator<Wire> {

@@ -125,7 +125,8 @@ export class GlobalBridge implements GlobalRoutes {
     let bridge: Bridge;
     try { bridge = await entry.opened; }
     catch { if (this.entries.get(key) === entry) this.entries.delete(key); return; }
-    if (entry.calls || entry.closing || this.stopping || this.entries.get(key) !== entry) return;
+    if (entry.calls || entry.closing || this.stopping || this.entries.get(key) !== entry ||
+        bridge.writerHoldUntil > Date.now()) return;
     if (bridge.store.db.prepare("SELECT 1 FROM tasks WHERE state NOT IN ('completed','failed','interrupted') LIMIT 1").get() ||
         bridge.store.workers().some(w => w.goalSlot)) return;
     // AGY 可以为另一个聊天启动独立 stdio 进程。空闲即归还原生 Thread 锁。

@@ -13,6 +13,8 @@ description: 在用户主动发起的科研任务中，提出可证伪假设，�
 
 创建 Worker 时可省略 cwd。若 health 返回预期的 resumeThread，先查已有 Worker，首次绑定使用 codex_create_worker。已有 Worker 保留原名称和权限，按用户要求用 configure 改配，已关闭的 Worker 先 resume。用户只要求检查连接时，到 health 为止。
 
+用户要求接管原桌面对话时，在 create 或已有 Worker 的 resume 中传 `waitForWriterSeconds: 75`。取得写入权后向同一 Worker 提交。原客户端需要先结束当前轮并释放该对话；可让用户先切到其他聊天。等待超时则报告仍有写入方，保留原 threadId。只有用户另选独立对话时才切换 projectDir。
+
 用户要求切换模型、思考强度或权限时，直接对原 Worker 调用 `codex_worker` 的 `configure`，传 `when: "next-turn"` 和需要修改的字段。空闲时直接生效；正在执行时向用户报告当前值和 pendingSettings，下一次派发自动应用。沿用返回的 Thread ID。
 
 用户要求切换生成速度时，同样调用 configure，只传 `speed: "fast"` 或 `speed: "normal"` 与 `when: "next-turn"`。先看 `codex_health.models[].speeds`。Fast 消耗更多订阅额度，仅在用户选择时启用；已有 Worker 的 speed 为 null 表示沿用 Codex 原生设置。

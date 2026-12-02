@@ -8,8 +8,8 @@
 |---|---|---|
 | codex_health | expectedProject? | 传入当前 AGY 项目文件夹的绝对路径，匹配后才读取账号和模型。projectDir 是注册项目，defaultCwd 是 Worker 默认研究目录，resumeThread 是指定的旧 Thread ID。旧式隔离安装的 projectDir 为 null |
 | codex_settings | expectedProject?, changes? | 省略 changes 查询项目运行参数。可修改 gpuEnabled、maxConcurrent、maxQueue、defaultTaskSeconds，更新在本项目状态库持久保存 |
-| codex_create_worker | worker, cwd?, model, effort, speed?, mode?, approvalsReviewer? | 默认使用 defaultCwd、read-only 和 user。省略 speed 沿用原生设置。旧对话模式绑定指定 ID，只允许一个 Worker 名称。相同名称和参数可重试 |
-| codex_worker | action, worker?, model?, effort?, speed?, mode?, approvalsReviewer?, when? | get 返回配置、pendingSettings 和最近 20 项任务。configure 支持 when 为 idle 或 next-turn；保留原 Thread ID |
+| codex_create_worker | worker, cwd?, model, effort, speed?, mode?, approvalsReviewer?, waitForWriterSeconds? | 默认使用 defaultCwd。全局服务按已有授权选择项目写入和自动审批，项目服务默认只读和用户审批。省略 speed 沿用原生设置。旧对话只绑定一个 Worker 名称，相同名称和参数可重试 |
+| codex_worker | action, worker?, model?, effort?, speed?, mode?, approvalsReviewer?, when?, waitForWriterSeconds? | get 返回配置、pendingSettings 和最近 20 项任务。configure 的 when 支持 idle 或 next-turn。resume 可等待旧对话的写入权 |
 | codex_submit | assignments 数组 | 每项含 worker、key、prompt，可选 timeoutSeconds。整个批次原子入库，返回各任务 ID，允许异步派发；每个 Worker 内 FIFO |
 | codex_wait | tasks, ms? | 等到任一任务终态、未知或需审批；返回全部请求任务的状态。默认 15000 ms，范围 0–30000。ms=0 立即查询。取消等待不会取消任务 |
 | codex_result | task, view?, offset?, limit? | summary 默认，含状态、摘要、证据、问题、产物和官方用量。full 按 JS 字符串索引分页最终文本；events 用递增 seq 游标；artifacts 用行偏移。next=null 表示本页到底 |
@@ -18,6 +18,10 @@
 | codex_usage | resumeQueue? | 返回官方主/次额度窗口、普通额度是否可用、暂停情况。resumeQueue 为 true 时要求官方恢复信号 |
 
 ### 最小调用序列
+
+接管旧桌面对话时，可给 `codex_create_worker` 或 `codex_worker(action="resume")` 传 `waitForWriterSeconds`（0–120 秒，默认 0）。例如 `{"action":"resume","worker":"main","threadId":"<原 UUID>","waitForWriterSeconds":75}`。等待针对原生写入方占用；当前轮仍在执行时会返回忙碌。接管成功后全局服务为后续提交预留 30 秒，空闲时可用 `close` 提前交还。超时可使用原 ID 再试。
+
+原客户端释放订阅且原生会话卸载后，桥接才能取得同一 ID 的写入权。可以在桌面切到其他聊天；桌面可能缓存最近的聊天，切走后实际释放时间取决于客户端。原生默认的 60 秒卸载延时从最后一个订阅者离开时算起。[Codex App Server 会话生命周期](https://developers.openai.com/codex/app-server/)
 
 同一条 Codex 对话完成一轮后，可以直接调用 `codex_worker` 调整下一轮。例如，只把已有 Worker 的思考强度改为 xhigh：
 

@@ -3,10 +3,22 @@ import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
+import { parse as parseToml } from 'smol-toml';
 
 const absolute = z.string().refine(path.isAbsolute, '需要绝对路径');
 export const defaultWorkerHome = () => path.join(homedir(), '.hybrid-research-swarm', 'codex-home');
 export const desktopHome = () => path.resolve(process.env.CODEX_HOME || path.join(homedir(), '.codex'));
+export function desktopWindowsSandbox() {
+  const file = path.join(desktopHome(), 'config.toml');
+  let contents: string;
+  try { contents = readFileSync(file, 'utf8'); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return; throw e; }
+  try {
+    const value = z.object({ windows: z.object({ sandbox: z.enum(['unelevated', 'elevated', 'mxc']) }) })
+      .safeParse(parseToml(contents.replace(/^\uFEFF/, '')));
+    return value.success ? value.data.windows.sandbox : undefined;
+  } catch { throw Error('无法解析桌面 config.toml 的 windows.sandbox，请检查 Windows 沙箱配置'); }
+}
 export function projectServerName(project: string) {
   const real = realpathSync.native(project);
   const key = process.platform === 'win32' ? real.toLowerCase() : real;

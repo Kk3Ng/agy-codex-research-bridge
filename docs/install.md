@@ -42,6 +42,8 @@ sh /path/to/agy-codex-research-bridge/scripts/install.sh --codex "$(command -v c
 
 ## Worker 的独立历史目录
 
+在 Windows 上，独立 Worker 请求写入时会先读取该项目的有效 `windows.sandbox`。如果尚未设置，桥接从桌面用户 `config.toml` 读取已明确选择的沙箱实现，仅在本次 thread 请求中使用。项目的写入范围、网络限制和审批人仍逐项核对。若两边都没有选定后端且原生回读为只读，错误会列出申请与实际沙箱模式。[Codex Windows 沙箱设置](https://developers.openai.com/codex/windows/)
+
 新建 Worker 的 MCP、验收脚本和直接对照组均从专用 `CODEX_HOME` 启动。默认路径为用户主目录下的 `.hybrid-research-swarm/codex-home`，可用 bridge.json 的 `codexHome` 指定其他专用位置。目录内的登录状态和用户级配置独立，项目内的 AGENTS.md 仍由原生 Codex 发现。显式续用桌面对话的项目使用桌面 Codex 配置及其已授权工具。[Codex 本地目录](https://developers.openai.com/codex/config-advanced) · [Codex 登录](https://developers.openai.com/codex/auth)
 
 从共享桌面历史的旧版升级时，若原调度库已有 Worker，请保留库和原生会话，为独立部署设置新的空 stateDir。旧 Thread ID 仍属于旧目录。空的调度库可以直接绑定专用目录。要从桌面侧栏整理旧线程可使用归档，本机受检版本要求取消归档后才能继续运行该线程。配置完成后重启 AGY 中的这一个 MCP 服务。

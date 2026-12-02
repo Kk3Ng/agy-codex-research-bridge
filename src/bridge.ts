@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { AppClient, RpcError, type Protocol, type Wire } from './protocol.ts';
@@ -18,10 +19,12 @@ import {
 import { finished, Store, type Worker, type WorkerSettings, type Task } from './store.ts';
 
 export type Assignment = { worker: string; key: string; prompt: string; timeoutSeconds?: number };
+type WriterWait = { seconds: number; signal?: AbortSignal };
 const quotaError =
   /usageLimitExceeded|rateLimitExceeded|sessionBudgetExceeded|usage limit|rate limit|\b429\b/i;
 class Precondition extends Error {}
 export class Bridge {
+  writerHoldUntil = 0;
   config: Config;
   app: AppClient;
   proto: Protocol;
@@ -285,8 +288,9 @@ export class Bridge {
     )
       throw new Precondition('工作目录重叠；请使用独立目录或 Git worktree');
   }
-  create(id: string, cwd: string, model: string, effort: string, mode: string, approvalsReviewer: ApprovalsReviewer = 'user', speed: WorkerSpeed | null = null) {
+  create(id: string, cwd: string, model: string, effort: string, mode: string, approvalsReviewer: ApprovalsReviewer = 'user', speed: WorkerSpeed | null = null, wait?: WriterWait) {
     return this.serial(async () => {
+      if (wait?.seconds && !this.config.resumeThread) throw Error('等待写入权仅用于接续指定的旧对话');
       const w = { id, cwd: workspace(this.config, cwd), model, effort, speed, mode, approvalsReviewer };
       this.validate(w);
       this.isolation(w);
@@ -301,6 +305,12 @@ export class Bridge {
           existing.approvalsReviewer !== approvalsReviewer
         )
           throw Error('Worker 名称已绑定其他配置，请用 codex_worker 的 configure 改配');
+        if (wait?.seconds) {
+          if (existing.closed) throw Error('已关闭的 Worker 请使用 resume 接管');
+          if (!this.hasWork(existing)) await this.requireIdle(existing.thread);
+          await this.load(existing, wait);
+          this.writerHoldUntil = Date.now() + 30_000;
+        }
         return existing;
       }
       await this.checkAuth();
@@ -313,7 +323,7 @@ export class Bridge {
       }
       const params = threadParams(w, this.nativeGoals);
       const r = target
-        ? await this.app.call('thread/resume', { ...params, threadId: target, excludeTurns: true })
+        ? await this.resumeNative(target, params, wait)
         : await this.app.call('thread/start', params);
       try {
         verifyThread(this.config, w, r, target);
@@ -327,6 +337,7 @@ export class Bridge {
         .prepare('INSERT INTO workers(id,thread,cwd,model,effort,speed,mode,approvalsReviewer) VALUES(?,?,?,?,?,?,?,?)')
         .run(id, r.thread.id, w.cwd, model, effort, speed, mode, approvalsReviewer);
       this.loaded.add(id);
+      if (wait?.seconds) this.writerHoldUntil = Date.now() + 30_000;
       return this.store.worker(id);
     });
   }
@@ -341,15 +352,41 @@ export class Bridge {
     if (!Array.isArray(data) || (data.length && !finished.includes(data[0].status)))
       throw new Precondition('旧对话的上一轮尚未结束或状态无法确认');
   }
-  private async load(w: Worker) {
+  private async resumeNative(threadId: string, params: Wire, wait?: WriterWait) {
+    const deadline = Date.now() + (wait?.seconds ?? 0) * 1000;
+    let backoff = 500, contended = false;
+    for (;;) {
+      wait?.signal?.throwIfAborted();
+      if (this.closing) throw new Precondition('桥接正在关闭');
+      let reply: Wire;
+      try {
+        reply = await this.app.call('thread/resume', { ...params, threadId, excludeTurns: true });
+      } catch (e) {
+        if (!this.config.resumeThread || !(e instanceof RpcError) ||
+            !/already has (?:an active|a live local) writer/i.test(e.message)) throw e;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Precondition('原对话仍由其他 Codex 连接持有写入权。请让持有方结束当前轮并释放该对话，再用同一 threadId 和 waitForWriterSeconds 接续。');
+        contended = true;
+        await delay(Math.min(remaining, backoff), undefined, { signal: wait?.signal });
+        backoff = Math.min(4000, backoff * 2);
+        continue;
+      }
+      try {
+        wait?.signal?.throwIfAborted();
+        // 等待期间旧持有方可能开始了另一轮。取得写入权后再查一次原生末轮。
+        if (contended) await this.requireIdle(threadId);
+        return reply;
+      } catch (e) {
+        await this.app.call('thread/unsubscribe', { threadId });
+        throw e;
+      }
+    }
+  }
+  private async load(w: Worker, wait?: WriterWait) {
     this.validate(w);
     this.isolation(w);
     if (this.loaded.has(w.id)) return;
-    const r = await this.app.call('thread/resume', {
-      threadId: w.thread,
-      ...threadParams(w, this.nativeGoals),
-      excludeTurns: true,
-    });
+    const r = await this.resumeNative(w.thread, threadParams(w, this.nativeGoals), wait);
     try {
       verifyThread(this.config, w, r, w.thread);
     } catch (e) {
@@ -423,7 +460,9 @@ export class Bridge {
       }
     });
   }
-  async worker(action: string, id?: string) {
+  async worker(action: string, id?: string, wait?: WriterWait) {
+    if (wait?.seconds && (action !== 'resume' || !this.config.resumeThread))
+      throw Error('等待写入权仅用于恢复指定的旧对话');
     if (action === 'list') return this.store.workers();
     if (action === 'get') {
       const w = this.store.worker(id!);
@@ -444,6 +483,7 @@ export class Bridge {
         try {
           if (this.loaded.has(w.id)) await this.app.call('thread/unsubscribe', { threadId: w.thread });
           this.loaded.delete(w.id);
+          this.writerHoldUntil = 0;
         } catch (e) {
           this.store.db.prepare('UPDATE workers SET closed=? WHERE id=?').run(w.closed, w.id);
           throw e;
@@ -452,9 +492,10 @@ export class Bridge {
         await this.checkAuth();
         if (this.config.resumeThread && !this.store.active().some((t) => t.worker === w.id))
           await this.requireIdle(w.thread);
-        await this.load(w);
+        await this.load(w, wait);
         this.store.db.prepare('UPDATE workers SET closed=0 WHERE id=?').run(w.id);
         await this.reconcile(w.id);
+        if (wait?.seconds) this.writerHoldUntil = Date.now() + 30_000;
       }
       return this.store.worker(w.id);
     });

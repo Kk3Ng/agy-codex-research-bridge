@@ -192,6 +192,66 @@ describe('调度及原生会话', () => {
     expect(() => client.request('thread/start', {})).toThrow('旧对话模式');
     expect(() => client.request('thread/resume', { threadId: randomUUID() })).toThrow('旧对话模式');
   });
+  it('只等指定对话释放原生写入权，超时或取消均不创建替代线程', async () => {
+    await b.stop();
+    const target = randomUUID();
+    cfg.resumeThread = target;
+    app.history.set(target, []);
+    b = new Bridge(cfg, app, proto);
+    const call = app.call.bind(app);
+    let conflicts = 1, busyAfterRelease = false, resumed = false;
+    vi.spyOn(app, 'call').mockImplementation(async (method, params = {}) => {
+      if (method === 'thread/read') return { thread: { id: target, status: { type: busyAfterRelease && resumed ? 'active' : 'idle' } } };
+      if (method === 'thread/resume') {
+        expect(params.threadId).toBe(target);
+        if (conflicts-- > 0) throw new RpcError(-32600, 'thread ' + target + ' already has an active writer');
+        resumed = true;
+      }
+      return call(method, params);
+    });
+    const claim = (seconds: number, signal?: AbortSignal) =>
+      b.create('a', cfg.roots[0], 'fixture', 'high', 'read-only', 'user', null, { seconds, signal });
+    await expect(claim(0)).rejects.toThrow('仍由其他');
+    conflicts = 50;
+    await expect(claim(1)).rejects.toThrow('仍由其他');
+    const abort = new AbortController();
+    const pending = claim(5, abort.signal);
+    setTimeout(() => abort.abort(), 50);
+    await expect(pending).rejects.toThrow(/abort/i);
+    expect(b.store.workers()).toHaveLength(0);
+    conflicts = 1;
+    busyAfterRelease = true;
+    await expect(claim(3)).rejects.toThrow('正在运行');
+    expect(b.store.workers()).toHaveLength(0);
+    busyAfterRelease = false;
+    conflicts = 1;
+    expect(await claim(3)).toMatchObject({ thread: target });
+    expect(b.writerHoldUntil).toBeGreaterThan(Date.now());
+    expect(app.calls.some(c => ['turn/start', 'turn/interrupt', 'thread/start'].includes(c.name))).toBe(false);
+    await b.worker('close', 'a');
+    expect(b.writerHoldUntil).toBe(0);
+  });
+  it.runIf(process.platform === 'win32')('独立写 Worker 仅在缺少后端时继承桌面 windows.sandbox', async () => {
+    vi.stubEnv('CODEX_HOME', dir);
+    try {
+      writeFileSync(path.join(dir, 'config.toml'), 'windows.sandbox = "unelevated"\nmodel = "desktop-only"\n');
+      const client = new AppClient('fixture', cfg.codexHome);
+      vi.spyOn(client, 'connect').mockResolvedValue({});
+      const request = vi.spyOn(client, 'request').mockResolvedValue({});
+      const params = { cwd: cfg.roots[0], sandbox: 'workspace-write', config: { model_reasoning_effort: 'xhigh' } };
+      for (const method of ['thread/start','thread/resume']) {
+        request.mockResolvedValueOnce({ config: {} });
+        await client.call(method, params);
+        expect(request).toHaveBeenLastCalledWith(method, { ...params, config: { ...params.config, 'windows.sandbox': 'unelevated' } });
+      }
+      request.mockResolvedValueOnce({ config: { windows: { sandbox: 'elevated' } } });
+      await client.call('thread/start', params);
+      expect(request).toHaveBeenLastCalledWith('thread/start', params);
+      request.mockClear();
+      await client.call('thread/start', { ...params, sandbox: 'read-only' });
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it('完成后在原线程切换模型、强度和读写模式，关闭期间也可以更新配置', async () => {
     const w = await create();
     const first = await running(submit().id);

@@ -74,6 +74,7 @@ it('两个全局 MCP 客户端按指定链接交错接管，空闲释放后可�
       expect(p.threadId).toBe(this.resumeThread);
       if (name === 'thread/read') return { thread: { id: p.threadId, cwd: projects[ids.indexOf(p.threadId)], status: { type: 'notLoaded' } } };
       if (name === 'thread/turns/list') return { data: [] };
+      if (name === 'thread/unsubscribe') return { status: 'unsubscribed' };
       if (name === 'thread/resume') return { ...p, thread: { id: p.threadId }, reasoningEffort: 'high', sandbox: { type: 'workspaceWrite' } };
       if (name === 'turn/start') {
         const turn = randomUUID();
@@ -122,6 +123,11 @@ it('两个全局 MCP 客户端按指定链接交错接管，空闲释放后可�
       await expect(call(i, 'codex_result', { threadId: ids[1-i], task })).rejects.toThrow('未知 Task');
     }
     expect(calls.filter(name => name === 'turn/start')).toHaveLength(2);
+    const target = { threadId: ids[0], worker: 'main' };
+    await call(0, 'codex_worker', { ...target, action: 'resume', waitForWriterSeconds: 1 });
+    await expect(call(1, 'codex_worker', { ...target, action: 'get' })).rejects.toThrow('已有桥接实例');
+    await call(0, 'codex_worker', { ...target, action: 'close' });
+    expect(await call(1, 'codex_worker', { ...target, action: 'get' })).toMatchObject({ thread: ids[0], closed: 1 });
     await expect(call(0, 'codex_health', { threadId: randomUUID() })).rejects.toThrow('工作目录');
     expect(calls).not.toContain('thread/start');
     expect(calls).not.toContain('thread/name/set');

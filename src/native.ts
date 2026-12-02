@@ -116,6 +116,11 @@ export function verifyThread(
 ) {
   if (w.speed && r.serviceTier !== serviceTiers[w.speed] && !(w.speed === 'fast' && r.serviceTier === 'fast'))
     throw Error(`原生 Thread 回读的速度档位与申请不一致（申请 ${w.speed}，回读 ${JSON.stringify(r.serviceTier) ?? '缺少字段'}）；已阻止派发`);
+  if (r.sandbox?.type !== (w.mode === 'workspace-write' ? 'workspaceWrite' : 'readOnly')) {
+    const hint = process.platform === 'win32' && w.mode === 'workspace-write' ?
+      '。请核对 Worker 的有效 windows.sandbox 和项目写授权' : '';
+    throw Error(`原生 Thread 沙箱回读不一致：申请 ${w.mode}，回读 ${r.sandbox?.type ?? '缺少字段'}${hint}；已阻止派发`);
+  }
   if (
     !r.thread?.id ||
     (thread && r.thread.id !== thread) ||
@@ -126,7 +131,6 @@ export function verifyThread(
     workspace(c, r.cwd) !== w.cwd ||
     r.approvalPolicy !== 'on-request' ||
     r.approvalsReviewer !== w.approvalsReviewer ||
-    r.sandbox?.type !== (w.mode === 'workspace-write' ? 'workspaceWrite' : 'readOnly') ||
     r.sandbox.networkAccess ||
     (r.sandbox.writableRoots ?? []).some((p: string) => !path.isAbsolute(p) ||
       !(inside(w.cwd, p) || (w.mode === 'workspace-write' && isThreadVisualizationDir(c.codexHome, p, r.thread.id))))

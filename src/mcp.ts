@@ -20,6 +20,8 @@ export function mcp(source: Bridge | GlobalRoutes) {
   const id = z.string().min(1).max(120),
     name = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/);
   const text = z.string().trim().min(1);
+  const waitForWriter = z.number().int().min(0).max(120).optional()
+    .describe('旧对话被其他连接占用时等待释放的秒数。接管可用 75，成功后请立即提交；0 表示立即返回。');
   const assignment = z
     .object({
       worker: name,
@@ -70,13 +72,15 @@ export function mcp(source: Bridge | GlobalRoutes) {
       model: text,
       effort: text,
       speed: workerSpeed.optional(),
+      waitForWriterSeconds: waitForWriter,
       mode: z.enum(['read-only', 'workspace-write']).optional(),
       approvalsReviewer: approvalsReviewer.optional(),
     },
-    (bridge, v) => {
+    (bridge, v, signal) => {
       const mode = v.mode ?? (global && bridge.config.allowWrite ? 'workspace-write' : 'read-only');
       const reviewer = v.approvalsReviewer ?? (global && mode === 'workspace-write' && bridge.config.allowAutoReview ? 'auto_review' : 'user');
-      return bridge.create(v.worker, v.cwd ?? bridge.config.roots[0], v.model, v.effort, mode, reviewer, v.speed);
+      return bridge.create(v.worker, v.cwd ?? bridge.config.roots[0], v.model, v.effort, mode, reviewer, v.speed,
+        { seconds: v.waitForWriterSeconds ?? 0, signal });
     },
   );
   register(
@@ -91,12 +95,14 @@ export function mcp(source: Bridge | GlobalRoutes) {
       mode: z.enum(['read-only', 'workspace-write']).optional(),
       approvalsReviewer: approvalsReviewer.optional(),
       when: z.enum(['idle', 'next-turn']).optional(),
+      waitForWriterSeconds: waitForWriter,
     },
-    (bridge, v) => {
+    (bridge, v, signal) => {
       if (v.action !== 'list' && !v.worker) throw Error('需要 worker');
+      if (v.waitForWriterSeconds !== undefined && v.action !== 'resume') throw Error('等待写入权请使用 resume');
       if (v.action === 'configure') return bridge.configure(v.worker!, v, v.when);
       if (v.model || v.effort || v.speed || v.mode || v.approvalsReviewer || v.when) throw Error('修改配置请使用 configure');
-      return bridge.worker(v.action, v.worker);
+      return bridge.worker(v.action, v.worker, { seconds: v.waitForWriterSeconds ?? 0, signal });
     },
   );
   register(
