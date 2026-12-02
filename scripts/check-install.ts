@@ -1,16 +1,18 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { projectServerName } from '../src/config.ts';
+import { globalName, globalRegistry } from '../src/global.ts';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-const dir = path.resolve(process.argv[2] ?? process.cwd());
-const mcpFile = [path.join(dir, '.agents', 'mcp_config.json'), path.join(dir, 'agy-workspace', '.agents', 'mcp_config.json')]
+const global = process.argv[2] === '--global';
+const dir = path.resolve(global ? '.' : process.argv[2] ?? process.cwd());
+const mcpFile = global ? globalRegistry() : [path.join(dir, '.agents', 'mcp_config.json'), path.join(dir, 'agy-workspace', '.agents', 'mcp_config.json')]
   .find(existsSync);
 if (!mcpFile) throw Error('找不到注册文件，请传入 AGY 项目或旧版安装目录');
 const project = path.dirname(path.dirname(mcpFile));
 const servers = JSON.parse(readFileSync(mcpFile, 'utf8').replace(/^\uFEFF/, '')).mcpServers;
-const scoped = servers?.[projectServerName(project)];
-const entry = scoped ?? servers?.['hybrid-research'];
+const scoped = !global && servers?.[projectServerName(project)];
+const entry = global ? servers?.[globalName] : scoped ?? servers?.['hybrid-research'];
 if (!entry) throw Error('未找到当前项目的桥接注册项');
 const transport = new StdioClientTransport({ command: entry.command, args: entry.args, stderr: 'inherit' });
 const client = new Client({ name: 'hybrid-install-check', version: '1' });
@@ -20,17 +22,19 @@ try {
   await client.connect(transport);
   pid = transport.pid;
   const tools = (await client.listTools()).tools.map((x) => x.name);
-  const r = await client.callTool({ name: 'codex_health', arguments: scoped ? { expectedProject: project } : {} });
+  const threadId = global ? process.argv[3] : undefined;
+  const r = await client.callTool({ name: 'codex_health', arguments: threadId ? { threadId } : scoped ? { expectedProject: project } : {} });
   const body = (r.content as { text: string }[])[0].text;
   if (r.isError) throw Error(body);
   const health = JSON.parse(body);
-  if (health.projectDir && path.relative(health.projectDir, realpathSync.native(project)) !== '')
+  if (!global && health.projectDir && path.relative(health.projectDir, realpathSync.native(project)) !== '')
     throw Error('健康检查返回的项目目录与受检注册文件不匹配');
   nativePid = health.appServerPid;
   console.log(
     JSON.stringify(
       {
         version: health.version,
+        scope: health.scope,
         auth: health.auth,
         codexHome: health.codexHome,
         tools,
@@ -42,7 +46,7 @@ try {
         allowGpu: health.allowGpu,
         runtime: health.runtime,
         resumeThread: health.resumeThread,
-        modelCount: health.models.length,
+        modelCount: health.models?.length,
       },
       null,
       2,

@@ -13,6 +13,11 @@ export function projectServerName(project: string) {
   return 'hybrid-research-' + createHash('sha256').update(key).digest('hex').slice(0, 12);
 }
 export const threadId = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+export function parseThreadLink(value: string) {
+  const id = value.trim().replace(/^codex:\/\/threads\//i, '');
+  if (!threadId.safeParse(id).success) throw Error('threadId 需要完整 UUID 或 codex://threads/<UUID> 链接');
+  return id.toLowerCase();
+}
 export const approvalsReviewer = z.enum(['user', 'auto_review']);
 export type ApprovalsReviewer = z.infer<typeof approvalsReviewer>;
 export const workerSpeed = z.enum(['normal', 'fast']);
@@ -89,7 +94,10 @@ export function checkedPath(root: string, candidate: string) {
   return real;
 }
 export function readConfig(file: string): Config {
-  const c = settings.parse(JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
+  return validateConfig(JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')), file);
+}
+export function validateConfig(input: unknown, file: string): Config {
+  const c = settings.parse(input);
   if (c.codex !== 'codex' && !path.isAbsolute(c.codex)) throw Error('codex 必须是绝对路径或 codex');
   c.roots = c.roots.map((p) => realpathSync.native(p));
   if (c.roots.some((p) => !statSync(p).isDirectory())) throw Error('工作目录必须存在');

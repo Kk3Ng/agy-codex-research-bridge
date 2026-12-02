@@ -18,6 +18,17 @@
 
 ## 快速开始
 
+**想在任意 AGY 聊天里接着已有的 Codex 对话做？** 在桥接仓库运行下面两行，重载一次 AGY 的 MCP 服务，然后把对话链接贴给 Gemini。每个聊天都可以选自己的链接。添加 `--allow-write --allow-auto-review` 会让新目标默认在所选项目内写入，并使用 Codex「帮我批准」。省略两个开关时首次安装默认为只读。
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm run setup -- --global --allow-write --allow-auto-review
+```
+
+> 使用 agy-codex-global，接着 codex://threads/<UUID> 工作。先告诉我目标目录，再用我指定的模型执行这个聊天里的任务。
+
+已有项目服务时，可以在上面的命令末尾加 `--migrate-project "<AGY 项目目录>"`，保留绑定过的 Worker、任务记录和授权。具体用法见[全局安装](docs/install.md#全局安装)。
+
 准备好 Antigravity Desktop、Node.js 24.14 或更高版本（含 npm）及支持 App Server 的官方 Codex。在桥接仓库安装依赖，然后将桥接注册到你在 AGY 中打开的研究项目。
 
 ```sh

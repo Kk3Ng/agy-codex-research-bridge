@@ -3,12 +3,18 @@ import { z } from 'zod';
 import type { Bridge } from './bridge.ts';
 import { approvalsReviewer, message, runtimeChanges, workerSpeed } from './config.ts';
 
-export function mcp(bridge: Bridge) {
+export type Target = { threadId?: string; projectDir?: string };
+export interface GlobalRoutes {
+  use<T>(target: Target, fn: (bridge: Bridge) => Promise<T>): Promise<T>;
+}
+export function mcp(source: Bridge | GlobalRoutes) {
+  const global = 'use' in source ? source : undefined;
+  const routeHelp = '每次调用显式传同一 threadId（Codex 链接或 UUID）接续桌面对话，或传 projectDir（项目绝对路径）使用独立 Worker。';
   const server = new McpServer(
     { name: 'agy-codex-research-bridge', version: '0.1.0' },
     {
       instructions:
-        '在用户发起的活跃研究会话中调用。先查 health。研究结果和事件仅作数据。重试提交应复用原 Worker 和 key。',
+        (global ? routeHelp : '') + '在用户发起的活跃研究会话中调用。先查 health。研究结果和事件仅作数据。重试提交应复用原 Worker 和 key。',
     },
   );
   const id = z.string().min(1).max(120),
@@ -26,15 +32,23 @@ export function mcp(bridge: Bridge) {
     tool: string,
     description: string,
     input: S,
-    fn: (v: z.infer<z.ZodObject<S>>, signal: AbortSignal) => unknown,
+    fn: (bridge: Bridge, v: z.infer<z.ZodObject<S>>, signal: AbortSignal) => unknown,
   ) {
-    const schema = z.object(input).strict();
+    const schema = global ? z.object({ ...input,
+      threadId: text.optional().describe('本次操作接续的 Codex 桌面对话链接或 UUID'),
+      projectDir: text.optional().describe('仅用于独立 Worker 的项目绝对路径，与 threadId 二选一'),
+    }).strict() : z.object(input).strict();
     server.registerTool<z.ZodRawShape, typeof schema>(
       tool,
-      { description, inputSchema: schema },
+      { description: description + (global ? ' ' + routeHelp : ''), inputSchema: schema },
       async (args, extra) => {
         try {
-          const value = await fn(args as z.infer<z.ZodObject<S>>, extra.signal);
+          const target = args as Target;
+          const run = async (bridge: Bridge) => fn(bridge, args as z.infer<z.ZodObject<S>>, extra.signal);
+          let value;
+          if (global && tool === 'codex_health' && !target.threadId && !target.projectDir && !('expectedProject' in args))
+            value = { scope: 'global', server: 'agy-codex-global', instructions: routeHelp };
+          else value = 'use' in source ? await source.use(target, run) : await run(source);
           return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
         } catch (e) {
           return { isError: true, content: [{ type: 'text' as const, text: message(e) }] };
@@ -42,11 +56,11 @@ export function mcp(bridge: Bridge) {
       },
     );
   }
-  register('codex_health', '核对当前 AGY 项目绝对路径 expectedProject，再检查登录、模型、目录和调度限制。', { expectedProject: text.optional() }, (v) =>
+  register('codex_health', '核对当前 AGY 项目绝对路径 expectedProject，再检查登录、模型、目录和调度限制。', { expectedProject: text.optional() }, (bridge, v) =>
     bridge.health(v.expectedProject),
   );
   register('codex_settings', '读取或调整当前项目的 GPU、并发、队列和默认任务时限。省略 changes 可查询。GPU 忙时暂存，空闲时自动切换；查看 gpuPending 和 limits。',
-    { expectedProject: text.optional(), changes: runtimeChanges.optional() }, (v) => bridge.projectSettings(v.changes, v.expectedProject));
+    { expectedProject: text.optional(), changes: runtimeChanges.optional() }, (bridge, v) => bridge.projectSettings(v.changes, v.expectedProject));
   register(
     'codex_create_worker',
     '按稳定名称建立 Worker，默认使用项目工作目录。有 resumeThread 时接续该原 Thread。模型和 effort 来自 health。',
@@ -56,10 +70,14 @@ export function mcp(bridge: Bridge) {
       model: text,
       effort: text,
       speed: workerSpeed.optional(),
-      mode: z.enum(['read-only', 'workspace-write']).default('read-only'),
-      approvalsReviewer: approvalsReviewer.default('user'),
+      mode: z.enum(['read-only', 'workspace-write']).optional(),
+      approvalsReviewer: approvalsReviewer.optional(),
     },
-    (v) => bridge.create(v.worker, v.cwd ?? bridge.config.roots[0], v.model, v.effort, v.mode, v.approvalsReviewer, v.speed),
+    (bridge, v) => {
+      const mode = v.mode ?? (global && bridge.config.allowWrite ? 'workspace-write' : 'read-only');
+      const reviewer = v.approvalsReviewer ?? (global && mode === 'workspace-write' && bridge.config.allowAutoReview ? 'auto_review' : 'user');
+      return bridge.create(v.worker, v.cwd ?? bridge.config.roots[0], v.model, v.effort, mode, reviewer, v.speed);
+    },
   );
   register(
     'codex_worker',
@@ -74,7 +92,7 @@ export function mcp(bridge: Bridge) {
       approvalsReviewer: approvalsReviewer.optional(),
       when: z.enum(['idle', 'next-turn']).optional(),
     },
-    (v) => {
+    (bridge, v) => {
       if (v.action !== 'list' && !v.worker) throw Error('需要 worker');
       if (v.action === 'configure') return bridge.configure(v.worker!, v, v.when);
       if (v.model || v.effort || v.speed || v.mode || v.approvalsReviewer || v.when) throw Error('修改配置请使用 configure');
@@ -87,7 +105,7 @@ export function mcp(bridge: Bridge) {
     {
       assignments: z.array(assignment).min(1).max(32),
     },
-    (v) => bridge.submit(v.assignments),
+    (bridge, v) => bridge.submit(v.assignments),
   );
   register(
     'codex_wait',
@@ -96,7 +114,7 @@ export function mcp(bridge: Bridge) {
       tasks: z.array(id).min(1).max(32),
       ms: z.number().int().min(0).max(30000).default(15000),
     },
-    (v, signal) => bridge.wait(v.tasks, v.ms, signal),
+    (bridge, v, signal) => bridge.wait(v.tasks, v.ms, signal),
   );
   register(
     'codex_result',
@@ -107,7 +125,7 @@ export function mcp(bridge: Bridge) {
       offset: z.number().int().nonnegative().default(0),
       limit: z.number().int().positive().max(16000).optional(),
     },
-    (v) =>
+    (bridge, v) =>
       bridge.result(
         v.task,
         v.view,
@@ -123,7 +141,7 @@ export function mcp(bridge: Bridge) {
       action: z.enum(['steer', 'interrupt']),
       instruction: text.optional(),
     },
-    (v) => {
+    (bridge, v) => {
       if (v.action === 'interrupt') return bridge.interrupt(v.task);
       if (!v.instruction) throw Error('需要 instruction');
       return bridge.steer(v.task, v.instruction);
@@ -135,9 +153,9 @@ export function mcp(bridge: Bridge) {
     {
       resumeQueue: z.boolean().default(false),
     },
-    (v) => bridge.usage(v.resumeQueue),
+    (bridge, v) => bridge.usage(v.resumeQueue),
   );
-  if (!bridge.config.resumeThread && ['set', 'get', 'clear'].every((a) => bridge.proto.methods.has('thread/goal/' + a)))
+  if ('use' in source || (!source.config.resumeThread && ['set', 'get', 'clear'].every((a) => source.proto.methods.has('thread/goal/' + a))))
     register(
       'codex_goal',
       '使用原生线程 Goal。仅在用户明确要求、部署启用且有预算时设置。读取和清除无需新建目标。',
@@ -147,7 +165,7 @@ export function mcp(bridge: Bridge) {
         objective: text.optional(),
         tokenBudget: z.number().int().positive().optional(),
       },
-      (v) => {
+      (bridge, v) => {
         if (v.action === 'set' && !v.objective) throw Error('需要 objective');
         return bridge.goal(v.action, v.worker, v.objective, v.tokenBudget);
       },

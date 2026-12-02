@@ -1,5 +1,15 @@
 # 安装、注册与回滚
 
+## 全局安装
+
+运行 `node scripts/setup.ts --global`，在 AGY 的 MCP Servers 中重载服务，或重启一次 AGY。同一用户的各个聊天都可以发现 `agy-codex-global`。安装器合并 `~/.gemini/config/mcp_config.json`，同时安装全局 Skill。可传 `--codex` 指定原生可执行文件。Windows 安装脚本对应 `-Global`。运行 `node scripts/check-install.ts --global` 可检查工具发现，在末尾加对话链接可核对对应目录与权限。[AGY 官方配置位置](https://antigravity.google/docs/customization-discovery/)
+
+聊天里贴一个 Codex 链接即可接续桌面会话。每次工具调用带同一个 `threadId`，支持完整 UUID 或 `codex://threads/<UUID>`。工作目录从该 Thread 的本机记录读取；已迁移目标沿用原配置。需要独立新对话时改用 `projectDir` 传项目绝对路径，并给 Worker 起一个新名称；独立模式沿用专用 Codex 目录及其登录。不同目标有独立任务记录，原生 Thread 忙时请等正在执行的一轮结束。并行修改同一份代码时请使用不同 worktree。
+
+首次全局安装默认只读。加 `--allow-write --allow-auto-review` 后，新目标默认使用项目内写入和 Codex 自动审查；可在聊天中显式要求只读。私有设置在 `~/.hybrid-research-swarm/global/global.json`，可将授权改为 false 后重载。已迁移目标优先执行自身原有的授权和上限。全局新目标默认关闭 GPU。
+
+已有项目可在同一命令加 `--migrate-project "<已注册的项目目录>"`。迁移前先结束待办任务和活动 Goal。安装器备份注册文件，保留私有配置和 SQLite 状态，移除该项目原来的桥接入口。遇到同名冲突或自定义 Skill 会报错。回滚时先停用全局服务，将备份中的项目条目合并回原注册文件；全局服务可在 AGY 设置中禁用。
+
 ## Windows
 
 确认当前 PowerShell 中 `codex --version` 和 `node --version` 可用。Node 需 24.14 或更高。从 AGY 研究项目的目录运行安装脚本，以下路径换为你的桥接仓库路径。

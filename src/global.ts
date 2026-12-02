@@ -1,0 +1,149 @@
+import path from 'node:path';
+import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
+import { z } from 'zod';
+import { Bridge } from './bridge.ts';
+import { AppClient, inspectProtocol, type Protocol } from './protocol.ts';
+import { defaultWorkerHome, desktopHome, overlaps, parseThreadLink, readConfig, validateConfig, type Config } from './config.ts';
+import type { GlobalRoutes, Target } from './mcp.ts';
+
+export const globalName = 'agy-codex-global';
+export const globalRegistry = () => path.join(homedir(), '.gemini', 'config', 'mcp_config.json');
+export const globalBase = () => path.join(homedir(), '.hybrid-research-swarm', 'global');
+export const globalSettings = z.object({
+  codex: z.string().min(1),
+  profiles: z.array(z.object({
+    file: z.string().refine(path.isAbsolute), projectDir: z.string().refine(path.isAbsolute),
+    threadId: z.string().optional(),
+  }).strict()).default([]),
+  allowWrite: z.boolean().default(false),
+  allowAutoReview: z.boolean().default(false),
+}).strict();
+export function readGlobal(file: string) {
+  return globalSettings.parse(JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
+}
+function projectPath(value: string) {
+  if (!path.isAbsolute(value)) throw Error('项目目录必须是本机绝对路径');
+  return realpathSync.native(path.resolve(value));
+}
+function projectKey(value: string) {
+  return process.platform === 'win32' ? value.toLowerCase() : value;
+}
+type Entry = { opened: Promise<Bridge>; calls: number; closing?: Promise<void> };
+export class GlobalBridge implements GlobalRoutes {
+  private file: string;
+  private settings: z.infer<typeof globalSettings>;
+  private entries = new Map<string, Entry>();
+  private protocols = new Map<string, Promise<Protocol>>();
+  private stopping = false;
+  private sweep: NodeJS.Timeout;
+  constructor(file: string) {
+    this.file = realpathSync.native(file);
+    this.settings = readGlobal(this.file);
+    this.sweep = setInterval(() => {
+      for (const [key, entry] of this.entries)
+        void this.releaseIdle(key, entry).catch((e) => console.error(String(e)));
+    }, 5000);
+    this.sweep.unref();
+  }
+  private protocol(config: Config) {
+    const bin = config.codex;
+    let result = this.protocols.get(bin);
+    if (!result) {
+      result = inspectProtocol(bin, config.codexHome, config.resumeThread);
+      this.protocols.set(bin, result);
+      void result.catch(() => this.protocols.delete(bin));
+    }
+    return result;
+  }
+  private async open(key: string, thread: string | undefined, project: string | undefined) {
+    // 只读取安装器显式登记的私有配置。工作目录内的文件不能给全局服务增加权限。
+    const saved = this.settings.profiles.find(p => thread ? p.threadId === thread :
+      !p.threadId && projectKey(p.projectDir) === projectKey(project!));
+    const profile = saved ? readConfig(saved.file) : undefined;
+    if (saved && (profile?.resumeThread !== saved.threadId || !profile?.projectDir ||
+        path.relative(saved.projectDir, profile.projectDir) !== '')) throw Error('已迁移项目的配置目标有变，请核对私有配置');
+    const home = profile?.codexHome ?? (thread ? desktopHome() : defaultWorkerHome());
+    const app = new AppClient(profile?.codex ?? this.settings.codex, home, thread, profile?.allowGpu);
+    let bridge: Bridge | undefined;
+    try {
+      let cfg = profile;
+      if (!cfg) {
+        let cwd = project;
+        if (thread) {
+          const reply = await app.call('thread/read', { threadId: thread, includeTurns: false });
+          if (reply.thread?.id !== thread || reply.thread.ephemeral || typeof reply.thread.cwd !== 'string')
+            throw Error('无法确认目标 Codex 对话或其工作目录');
+          cwd = projectPath(reply.thread.cwd);
+        }
+        if (!cwd || [path.join(homedir(), '.gemini'), path.join(homedir(), '.hybrid-research-swarm'),
+          path.dirname(this.file), ...this.settings.profiles.map(p => path.dirname(p.file))].some(p => overlaps(p, cwd!)))
+          throw Error('请选择研究项目目录，桥接与 AGY 的配置目录不可作为项目');
+        cfg = validateConfig({
+          codex: this.settings.codex, codexHome: home, resumeThread: thread,
+          stateDir: path.join(path.dirname(this.file), 'targets', createHash('sha256').update(key).digest('hex')),
+          projectDir: cwd, roots: [cwd], maxConcurrent: thread ? 1 : 2,
+          allowWrite: this.settings.allowWrite, allowAutoReview: this.settings.allowAutoReview,
+        }, this.file);
+      }
+      const protocol = await this.protocol(cfg);
+      checkMethods(cfg, protocol);
+      bridge = new Bridge(cfg, app, protocol);
+      await bridge.start();
+      return bridge;
+    } catch (error) {
+      if (bridge) await bridge.stop();
+      else await app.stop();
+      throw error;
+    }
+  }
+  async use<T>(target: Target, fn: (bridge: Bridge) => Promise<T>): Promise<T> {
+    if (!!target.threadId === !!target.projectDir) throw Error('每次调用须指定 threadId 或 projectDir，二选一');
+    const thread = target.threadId ? parseThreadLink(target.threadId) : undefined;
+    const project = target.projectDir ? projectPath(target.projectDir) : undefined;
+    const key = thread ? 'thread:' + thread : 'project:' + projectKey(project!);
+    let entry = this.entries.get(key);
+    while (entry?.closing) {
+      await entry.closing;
+      entry = this.entries.get(key);
+    }
+    if (this.stopping) throw Error('全局 MCP 正在关闭');
+    if (!entry) {
+      entry = { opened: this.open(key, thread, project), calls: 0 };
+      this.entries.set(key, entry);
+    }
+    entry.calls++;
+    try {
+      return await fn(await entry.opened);
+    } finally {
+      entry.calls--;
+      await this.releaseIdle(key, entry);
+    }
+  }
+  private async releaseIdle(key: string, entry: Entry) {
+    let bridge: Bridge;
+    try { bridge = await entry.opened; }
+    catch { if (this.entries.get(key) === entry) this.entries.delete(key); return; }
+    if (entry.calls || entry.closing || this.stopping || this.entries.get(key) !== entry) return;
+    if (bridge.store.db.prepare("SELECT 1 FROM tasks WHERE state NOT IN ('completed','failed','interrupted') LIMIT 1").get() ||
+        bridge.store.workers().some(w => w.goalSlot)) return;
+    // AGY 可以为另一个聊天启动独立 stdio 进程。空闲即归还原生 Thread 锁。
+    entry.closing = bridge.stop().finally(() => this.entries.delete(key));
+    await entry.closing;
+  }
+  async stop() {
+    this.stopping = true;
+    clearInterval(this.sweep);
+    await Promise.allSettled([...this.entries.values()].map(entry => entry.closing ?? entry.opened.then(b => b.stop())));
+    this.entries.clear();
+  }
+}
+
+export function checkMethods(c: Config, protocol: Protocol) {
+  const required = [...(c.resumeThread ? ['thread/read', 'thread/turns/list'] : ['thread/start', 'thread/name/set']),
+    'thread/resume', 'turn/start', 'thread/unsubscribe', 'account/read', 'model/list', 'account/rateLimits/read'];
+  for (const method of required) {
+    if (!protocol.methods.has(method)) throw Error('本机协议缺少 ' + method);
+  }
+}
