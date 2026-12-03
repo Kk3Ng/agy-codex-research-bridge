@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { defaultWorkerHome, desktopWindowsSandbox, prepareWorkerHome, redact } from './config.ts';
+import { codexPreference, resolveCodexBinary } from './codex-binary.ts';
 
 // 字段随本机协议版本演进。只在消费字段的边界提取所需信息。
 export type Wire = Record<string, any>;
@@ -56,6 +57,7 @@ export function childEnv(codexHome = defaultWorkerHome(), resumeThread?: string,
   return env;
 }
 export async function inspectProtocol(bin: string, codexHome = defaultWorkerHome(), resumeThread?: string) {
+  bin = await resolveCodexBinary(bin);
   const home = prepareWorkerHome(codexHome, resumeThread);
   const dir = await mkdtemp(path.join(tmpdir(), 'hybrid-codex-schema-'));
   const opts = { windowsHide: true, timeout: 30000, env: childEnv(home, resumeThread) };
@@ -92,7 +94,7 @@ export class AppClient extends EventEmitter {
   approval?: (method: string, params: Wire) => Promise<'accept' | 'decline'>;
   constructor(binary: string, codexHome = defaultWorkerHome(), resumeThread?: string, allowGpu = false, deliveryOnly = false) {
     super();
-    this.binary = binary;
+    this.binary = codexPreference(binary);
     this.codexHome = codexHome;
     this.resumeThread = resumeThread;
     if (deliveryOnly && !resumeThread) throw Error('桌面投递需要指定对话');
@@ -102,12 +104,19 @@ export class AppClient extends EventEmitter {
   connect(): Promise<Wire> {
     if (this.closing) throw Error('服务正在关闭');
     if (this.rotating) return this.rotating.then(() => this.connect());
-    return (this.ready ??= this.start());
+    if (!this.ready) {
+      const pending = this.start();
+      this.ready = pending;
+      void pending.catch(() => { if (this.ready === pending) this.ready = undefined; });
+    }
+    return this.ready;
   }
   private async start() {
     const home = prepareWorkerHome(this.codexHome, this.resumeThread);
+    const binary = await resolveCodexBinary(this.binary);
+    if (this.closing) throw Error('服务正在关闭');
     const child = spawn(
-      this.binary,
+      binary,
       [
         'app-server',
         '--listen',

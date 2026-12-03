@@ -1,13 +1,13 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { inside, projectServerName, readConfig } from '../src/config.ts';
 import { globalBase, globalName, globalRegistry, globalSettings } from '../src/global.ts';
 import { installSkill } from './install-skill.ts';
+import { codexPreference, discoverCodexBinary, resolveCodexBinary, windowsStore } from '../src/codex-binary.ts';
 
 function checkPath(file: string, boundary: string) {
   for (let p = file; inside(boundary, p); p = path.dirname(p)) {
@@ -45,7 +45,7 @@ function save(before: ReturnType<typeof jsonFile>, data: object, backup = false)
     }
   } finally { rmSync(temporary, { force: true }); }
 }
-export function setupGlobal(args: string[]) {
+export async function setupGlobal(args: string[]) {
   const { values } = parseArgs({ args, options: {
     global: { type: 'boolean' }, help: { type: 'boolean' }, codex: { type: 'string' },
     'allow-write': { type: 'boolean' }, 'allow-auto-review': { type: 'boolean' },
@@ -68,15 +68,11 @@ export function setupGlobal(args: string[]) {
   if (entry && (entry.command !== process.execPath || !isDeepStrictEqual(entry.args, [main, '--global', file])))
     throw Error('已有不同来源的全局同名服务，已保留');
   const saved = jsonFile(file);
-  let binary = values.codex ?? saved.data.codex;
-  if (!binary) {
-    try {
-      const win = process.platform === 'win32';
-      binary = execFileSync(win ? 'where.exe' : 'which', [win ? 'codex.exe' : 'codex'],
-        { windowsHide: true, encoding: 'utf8' }).trim().split(/\r?\n/)[0];
-    } catch { throw Error('找不到原生 Codex，请传 --codex 加绝对路径'); }
-  }
-  const settings = globalSettings.parse({ ...saved.data, codex: realpathSync.native(binary),
+  const selected = values.codex ?? saved.data.codex ?? await discoverCodexBinary();
+  if (!selected) throw Error('找不到原生 Codex，请传 --codex 加绝对路径');
+  const preference = codexPreference(selected);
+  const resolved = realpathSync.native(await resolveCodexBinary(preference));
+  const settings = globalSettings.parse({ ...saved.data, codex: preference === windowsStore ? windowsStore : codexPreference(resolved),
     ...(values['allow-desktop-delivery'] ? { allowDesktopDelivery: true } : {}),
     ...(values['allow-write'] ? { allowWrite: true } : {}),
     ...(values['allow-auto-review'] ? { allowAutoReview: true } : {}) });

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import { parse as parseToml } from 'smol-toml';
+import { codexPreference, windowsStore } from './codex-binary.ts';
 
 const absolute = z.string().refine(path.isAbsolute, '需要绝对路径');
 export const defaultWorkerHome = () => path.join(homedir(), '.hybrid-research-swarm', 'codex-home');
@@ -43,7 +44,7 @@ export const runtimeChanges = z.object({
 export type RuntimeChanges = z.infer<typeof runtimeChanges>;
 const settings = z
   .object({
-    codex: z.string().min(1).default('codex'),
+    codex: z.string().min(1).default('codex').transform(codexPreference),
     codexHome: absolute.default(defaultWorkerHome),
     resumeThread: threadId.optional(),
     projectDir: absolute.optional(),
@@ -110,7 +111,7 @@ export function readConfig(file: string): Config {
 }
 export function validateConfig(input: unknown, file: string): Config {
   const c = settings.parse(input);
-  if (c.codex !== 'codex' && !path.isAbsolute(c.codex)) throw Error('codex 必须是绝对路径或 codex');
+  if (c.codex !== 'codex' && c.codex !== windowsStore && !path.isAbsolute(c.codex)) throw Error('codex 必须是绝对路径、codex 或 windows-store');
   c.roots = c.roots.map((p) => realpathSync.native(p));
   if (c.roots.some((p) => !statSync(p).isDirectory())) throw Error('工作目录必须存在');
   mkdirSync(c.stateDir, { recursive: true, mode: 0o700 });

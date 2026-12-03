@@ -7,13 +7,14 @@ import { Bridge } from './bridge.ts';
 import { AppClient, inspectProtocol, type Protocol } from './protocol.ts';
 import { defaultWorkerHome, desktopHome, overlaps, parseThreadLink, readConfig, validateConfig, workspace, type Config } from './config.ts';
 import { deliverMessage, type DesktopMessage } from './desktop-delivery.ts';
+import { codexPreference, resolveCodexBinary } from './codex-binary.ts';
 import type { GlobalRoutes, Target } from './mcp.ts';
 
 export const globalName = 'agy-codex-global';
 export const globalRegistry = () => path.join(homedir(), '.gemini', 'config', 'mcp_config.json');
 export const globalBase = () => path.join(homedir(), '.hybrid-research-swarm', 'global');
 export const globalSettings = z.object({
-  codex: z.string().min(1),
+  codex: z.string().min(1).transform(codexPreference),
   profiles: z.array(z.object({
     file: z.string().refine(path.isAbsolute), projectDir: z.string().refine(path.isAbsolute),
     threadId: z.string().optional(),
@@ -49,8 +50,8 @@ export class GlobalBridge implements GlobalRoutes {
     }, 5000);
     this.sweep.unref();
   }
-  private protocol(config: Config) {
-    const bin = config.codex;
+  private async protocol(config: Config) {
+    const bin = await resolveCodexBinary(config.codex);
     let result = this.protocols.get(bin);
     if (!result) {
       result = inspectProtocol(bin, config.codexHome, config.resumeThread);

@@ -5,13 +5,13 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { homedir } from 'node:os';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defaultWorkerHome, desktopHome, inside, projectServerName, readConfig, threadId } from '../src/config.ts';
 import { installSkill } from './install-skill.ts';
+import { codexPreference, discoverCodexBinary } from '../src/codex-binary.ts';
 if (process.argv.includes('--global')) {
   const { setupGlobal } = await import('./setup-global.ts');
-  setupGlobal(process.argv.slice(2));
+  await setupGlobal(process.argv.slice(2));
   process.exit(0);
 }
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -95,19 +95,7 @@ const savedConfig = existsSync(cfg) ? readJson(cfg) : undefined;
 let candidate = savedConfig;
 const requestedBinary = values.codex ?? positionals[1];
 if (!candidate) {
-  let bin = requestedBinary ?? previousConfig?.codex;
-  if (!bin && process.platform === 'win32') {
-    try {
-      bin = execFileSync('where.exe', ['codex.exe'], { encoding: 'utf8', windowsHide: true })
-        .trim()
-        .split(/\r?\n/)[0];
-    } catch {}
-  }
-  if (!bin && process.platform !== 'win32') {
-    try {
-      bin = execFileSync('which', ['codex'], { encoding: 'utf8' }).trim();
-    } catch {}
-  }
+  const bin = requestedBinary ?? previousConfig?.codex ?? await discoverCodexBinary();
   if (legacy) for (const r of roots) mkdirSync(r, { recursive: true, mode: 0o700 });
   candidate = {
     codex: bin ?? 'codex',
@@ -125,7 +113,7 @@ if (!candidate) {
 }
 candidate = {
   ...candidate,
-  ...(requestedBinary !== undefined ? { codex: requestedBinary } : {}),
+  codex: codexPreference(requestedBinary ?? candidate.codex ?? 'codex'),
   ...(values['allow-write'] ? { allowWrite: true } : {}),
   ...(values['allow-auto-review'] ? { allowAutoReview: true } : {}),
   ...(values['allow-gpu'] ? { allowGpu: true } : {}),

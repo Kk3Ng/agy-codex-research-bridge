@@ -20,7 +20,9 @@
 & "D:\tools\agy-codex-research-bridge\scripts\install.ps1"
 ```
 
-也可在桥接仓库先运行 `npm.cmd ci --ignore-scripts --no-audit --no-fund`，再运行 `node scripts/setup.ts --project "<实际 AGY 项目目录>"`。若 AGY 的 PATH 仅能找到 cmd/ps1 包装器，传 `--codex` 加官方原生 codex.exe 的绝对路径。商店应用升级后，也可用该参数更新已有项目的可执行文件路径并重启该 MCP。
+也可在桥接仓库先运行 `npm.cmd ci --ignore-scripts --no-audit --no-fund`，再运行 `node scripts/setup.ts --project "<实际 AGY 项目目录>"`。Windows 商店版可显式传 `--codex windows-store`。每次启动原生 Codex 进程时，桥接查询 Windows 为当前用户登记的安装位置。旧配置里的官方 WindowsApps 版本路径也会自动识别。独立安装的 CLI 可通过 `--codex` 指定自己的可执行文件。
+
+同一 AGY 项目可能同时列出全局 `agy-codex-global` 和旧的项目服务 `hybrid-research-…`。桌面消息投递选全局服务；项目服务沿用它绑定的 Worker 和状态库。希望合并两项注册时，可在项目空闲后按全局安装章节迁移。
 
 ## macOS
 
