@@ -49,6 +49,9 @@ it('空闲时按对话合并唤醒，忙碌或仅后台投递时不打开；仅�
       { type: 'agentMessage', text: '选哪个划分？', questions: [{ title: '数据划分', options: ['A','B'] }] }] });
     expect(await desktopStatus(app, dir, thread, 'one')).toMatchObject({ execution: 'completed', turnId: 'correct',
       latestReply: '选哪个划分？', questions: [{ title: '数据划分', options: ['A','B'] }] });
+    rpc.mockResolvedValueOnce({ data: [] }).mockRejectedValueOnce(new RpcError(-32600, 'list_turns is not supported yet'))
+      .mockResolvedValueOnce({ thread: { id: thread, turns: [...turns].reverse() } });
+    expect(await desktopStatus(app, dir, thread, 'one')).toMatchObject({ turnId: 'correct', latestReply: '选哪个划分？' });
     rpc.mockRejectedValueOnce(Error('查询失败'));
     expect(await check('one')).toMatchObject({ execution: 'unconfirmed' });
     expect(open).toHaveBeenCalledTimes(2);

@@ -90,12 +90,24 @@ export async function desktopStatus(app: AppClient, stateDir: string, threadId: 
   for await (const entry of app.pages('thread/queue/list', { threadId })) {
     if (entry.clientUserMessageId === row.message) { queued = true; break; }
   }
-  const history = await app.call('thread/turns/list', {
-    threadId, sortDirection: 'desc', limit: queued ? 1 : 8, itemsView: queued ? 'summary' : 'full',
-  });
-  if (!Array.isArray(history.data)) throw Error('Codex 没有返回可核对的轮次列表');
-  if (queued) return { ...base, execution: 'queued' as const, anotherTurnRunning: history.data[0]?.status === 'inProgress' };
-  const turn = history.data.find((t: Wire) => t.items?.some((i: Wire) =>
+  const limit = queued ? 1 : 8;
+  let turns: Wire[];
+  try {
+    const page = await app.call('thread/turns/list', {
+      threadId, sortDirection: 'desc', limit, itemsView: queued ? 'summary' : 'full',
+    });
+    turns = page.data;
+  } catch (error) {
+    // 同一版 Codex 的部分本地对话只提供旧的整段历史接口。
+    if (!(error instanceof RpcError) || (error.code !== -32601 && !/list_turns is not supported/i.test(error.message)))
+      throw error;
+    const { thread } = await app.call('thread/read', { threadId, includeTurns: true });
+    if (thread?.id !== threadId || !Array.isArray(thread.turns)) throw Error('无法核对原生对话历史');
+    turns = thread.turns.slice(-limit).reverse();
+  }
+  if (!Array.isArray(turns)) throw Error('Codex 没有返回可核对的轮次列表');
+  if (queued) return { ...base, execution: 'queued' as const, anotherTurnRunning: turns[0]?.status === 'inProgress' };
+  const turn = turns.find((t: Wire) => t.items?.some((i: Wire) =>
     i.type === 'userMessage' && (i.clientId === row.message || i.id === row.message)));
   if (!turn) return { ...base, execution: 'unconfirmed' as const };
   const outputs = turn.items.filter((i: Wire) => i.type === 'agentMessage');
