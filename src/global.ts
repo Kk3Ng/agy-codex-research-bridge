@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { Bridge } from './bridge.ts';
 import { AppClient, inspectProtocol, type Protocol } from './protocol.ts';
 import { defaultWorkerHome, desktopHome, overlaps, parseThreadLink, readConfig, validateConfig, workspace, type Config } from './config.ts';
-import { deliverMessage, type DesktopMessage } from './desktop-delivery.ts';
+import { deliverMessage, desktopStatus, followDelivery, type DesktopMessage, type DesktopTarget } from './desktop-delivery.ts';
 import { codexPreference, resolveCodexBinary } from './codex-binary.ts';
 import type { GlobalRoutes, Target } from './mcp.ts';
 
@@ -87,7 +87,7 @@ export class GlobalBridge implements GlobalRoutes {
       allowWrite: this.settings.allowWrite, allowAutoReview: this.settings.allowAutoReview,
     }, this.file);
   }
-  async sendDesktop(input: DesktopMessage) {
+  private async withDesktop<T>(input: DesktopTarget, run: (app: AppClient, stateDir: string, thread: string) => Promise<T>) {
     if (!this.allowDesktopDelivery || this.stopping) throw Error('全局桌面投递未启用或服务正在关闭');
     const thread = parseThreadLink(input.threadId);
     const profile = this.profileFor(thread, undefined);
@@ -98,8 +98,18 @@ export class GlobalBridge implements GlobalRoutes {
         throw Error('原对话的工作目录与 expectedProject 不一致');
       const cfg = profile ?? this.targetConfig('thread:' + thread, app, cwd);
       workspace(cfg, cwd);
-      return await deliverMessage(app, cfg.stateDir, thread, input.key, input.prompt);
+      return await run(app, cfg.stateDir, thread);
     } finally { await app.stop(); }
+  }
+  async sendDesktop(input: DesktopMessage) {
+    return this.withDesktop(input, async (app, dir, thread) => {
+      const receipt = await deliverMessage(app, dir, thread, input.key, input.prompt);
+      const progress = await followDelivery(app, dir, thread, input.key, input.wake);
+      return { ...progress, ...receipt };
+    });
+  }
+  async desktopStatus(input: DesktopTarget) {
+    return this.withDesktop(input, (app, dir, thread) => desktopStatus(app, dir, thread, input.key));
   }
   private async open(key: string, thread: string | undefined, project: string | undefined) {
     const profile = this.profileFor(thread, project);

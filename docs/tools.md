@@ -6,7 +6,8 @@
 
 | 工具 | 参数 | 返回与语义 |
 |---|---|---|
-| codex_send_to_desktop | threadId, key, prompt, expectedProject? | 启用桌面投递的全局服务提供。只向该对话的原生队列投递文字，返回 accepted 和 queuedSubmissionId。沿用桌面正在使用的模型、权限与审批 |
+| codex_send_to_desktop | threadId, key, prompt, expectedProject?, wake? | 全局桌面投递。返回入队回执和单独的 execution。默认 auto 允许在队列停留时打开桌面对话，none 保持当前窗口。 |
+| codex_desktop_status | threadId, key, expectedProject? | 查询已有投递。返回 queued、running、completed、failed、interrupted 或 unconfirmed。轮次匹配后返回最近的 Codex 文字回复和该回复附带的问题。 |
 | codex_health | expectedProject? | 传入当前 AGY 项目文件夹的绝对路径，匹配后才读取账号和模型。projectDir 是注册项目，defaultCwd 是 Worker 默认研究目录，resumeThread 是指定的旧 Thread ID。旧式隔离安装的 projectDir 为 null |
 | codex_settings | expectedProject?, changes? | 省略 changes 查询项目运行参数。可修改 gpuEnabled、maxConcurrent、maxQueue、defaultTaskSeconds，更新在本项目状态库持久保存 |
 | codex_create_worker | worker, cwd?, model, effort, speed?, mode?, approvalsReviewer?, waitForWriterSeconds? | 默认使用 defaultCwd。全局服务按已有授权选择项目写入和自动审批，项目服务默认只读和用户审批。省略 speed 沿用原生设置。旧对话只绑定一个 Worker 名称，相同名称和参数可重试 |
@@ -20,7 +21,9 @@
 
 ### 最小调用序列
 
-要在 Codex 桌面同步查看、追问及审批，直接用 `codex_send_to_desktop`，例如 `{"threadId":"codex://threads/<UUID>","key":"check-tests-1","prompt":"请运行刚才讨论的测试，告诉我哪项失败。"}`。同一交办重试使用相同 key 和正文。回执确认消息已入队；原对话已加载时由持有方消费，正在运行时排到后续轮次，未加载时可在桌面打开该聊天。桌面处理结果显示在原对话里。若对话当前由旧的独占 Worker 持有，可在其任务结束后 close 并回到桌面打开原对话。[Codex 原生队列](https://learn.chatgpt.com/docs/cli/reference#codex-queue)
+要在 Codex 桌面同步查看、追问及审批，可调用 `codex_send_to_desktop`，例如 `{"threadId":"codex://threads/<UUID>","key":"check-tests-1","prompt":"请运行刚才讨论的测试，告诉我哪项失败。"}`。桥接先投递到后台队列。默认等待 4 秒，消息仍在队列且最近一轮没有在运行时，通过系统链接打开原对话，可能切换前台。同一对话一分钟内最多请求打开一次。传 `wake: "none"` 可一直保持当前窗口。[Codex 队列](https://learn.chatgpt.com/docs/cli/reference#codex-queue) · [桌面对话链接](https://learn.chatgpt.com/docs/app/commands#deep-links)
+
+`accepted` 表示收到队列回执。`wake: "openRequested"` 表示系统已接收打开请求。AGY 可用原 threadId 和 key 调用 `codex_desktop_status`，按本条消息的标识在最近八轮核对执行状态。原生历史暂未记录或对应轮次已超出窗口时返回 `unconfirmed`。同一任务重试要沿用原 key 和正文。Codex 在文字里提问时，AGY 可以用新 key 将答案发回原对话。原生阻塞式表单和权限审批仍需通过持有对话的客户端处理。
 
 接管旧桌面对话时，可给 `codex_create_worker` 或 `codex_worker(action="resume")` 传 `waitForWriterSeconds`（0–120 秒，默认 0）。例如 `{"action":"resume","worker":"main","threadId":"<原 UUID>","waitForWriterSeconds":75}`。等待针对原生写入方占用；当前轮仍在执行时会返回忙碌。接管成功后全局服务为后续提交预留 30 秒，空闲时可用 `close` 提前交还。超时可使用原 ID 再试。
 

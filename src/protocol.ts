@@ -187,7 +187,7 @@ export class AppClient extends EventEmitter {
   request(method: string, params: Wire = {}): Promise<Wire> {
     if (this.deliveryOnly) {
       if (method !== 'initialize' && (params.threadId !== this.resumeThread ||
-          !['thread/read', 'thread/queue/add', 'thread/queue/list'].includes(method)))
+          !['thread/read', 'thread/turns/list', 'thread/queue/add', 'thread/queue/list'].includes(method)))
         throw Error('桌面投递只允许读取指定对话及操作其消息队列');
     } else if (this.resumeThread && /^(thread|turn)\//.test(method) &&
         (params.threadId !== this.resumeThread ||

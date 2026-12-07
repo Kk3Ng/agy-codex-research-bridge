@@ -1,18 +1,29 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { AppClient, RpcError, type Wire } from './protocol.ts';
+import { message, parseThreadLink, redact } from './config.ts';
 
-export type DesktopMessage = { threadId: string; key: string; prompt: string; expectedProject?: string };
+export type DesktopTarget = { threadId: string; key: string; expectedProject?: string };
+export type DesktopMessage = DesktopTarget & { prompt: string; wake?: 'auto' | 'none' };
 
-// 每次投递只申请一条本地回执。多个 AGY 进程可并行投递，桌面始终持有原生对话。
-export async function deliverMessage(app: AppClient, stateDir: string, threadId: string, key: string, prompt: string) {
+function openReceipts(stateDir: string) {
   const db = new DatabaseSync(path.join(stateDir, 'desktop-deliveries.sqlite'));
-  try {
-    db.exec(`PRAGMA busy_timeout=5000;
+  db.exec(`PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS deliveries (
         thread TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, message TEXT NOT NULL,
         receipt TEXT, PRIMARY KEY(thread,key))`);
+  return db;
+}
+
+// 每次投递只申请一条本地回执。多个 AGY 进程可并行投递，桌面始终持有原生对话。
+export async function deliverMessage(app: AppClient, stateDir: string, threadId: string, key: string, prompt: string) {
+  const db = openReceipts(stateDir);
+  try {
     const digest = createHash('sha256').update(prompt).digest('hex');
     const fresh = db.prepare('INSERT OR IGNORE INTO deliveries VALUES (?,?,?,?,NULL)')
       .run(threadId, key, digest, randomUUID()).changes;
@@ -48,4 +59,78 @@ export async function deliverMessage(app: AppClient, stateDir: string, threadId:
     }
     return save(result.queuedSubmission);
   } finally { db.close(); }
+}
+
+async function openChat(threadId: string) {
+  const url = 'codex://threads/' + parseThreadLink(threadId);
+  const exec = promisify(execFile);
+  const options = { windowsHide: true, timeout: 8000 };
+  if (process.platform === 'win32') {
+    const shell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    await exec(shell, ['-NoProfile', '-NonInteractive', '-Command', `Start-Process -ErrorAction Stop -FilePath '${url}'`], options);
+  } else {
+    await exec(process.platform === 'darwin' ? '/usr/bin/open' : 'xdg-open', [url], options);
+  }
+}
+
+// 只返回这条投递对应的输出。新一轮、队列消失、打开链接都不能单独证明它已执行。
+export async function desktopStatus(app: AppClient, stateDir: string, threadId: string, key: string) {
+  const file = path.join(stateDir, 'desktop-deliveries.sqlite');
+  if (!existsSync(file)) throw Error('该对话没有这个投递 key');
+  const db = new DatabaseSync(file, { readOnly: true });
+  let row;
+  try {
+    db.exec('PRAGMA busy_timeout=5000');
+    row = db.prepare('SELECT message,receipt FROM deliveries WHERE thread=? AND key=?').get(threadId, key);
+  }
+  finally { db.close(); }
+  if (!row) throw Error('该对话没有这个投递 key');
+  const base = { threadId, key, queuedSubmissionId: row.receipt };
+  let queued = false;
+  for await (const entry of app.pages('thread/queue/list', { threadId })) {
+    if (entry.clientUserMessageId === row.message) { queued = true; break; }
+  }
+  const history = await app.call('thread/turns/list', {
+    threadId, sortDirection: 'desc', limit: queued ? 1 : 8, itemsView: queued ? 'summary' : 'full',
+  });
+  if (!Array.isArray(history.data)) throw Error('Codex 没有返回可核对的轮次列表');
+  if (queued) return { ...base, execution: 'queued' as const, anotherTurnRunning: history.data[0]?.status === 'inProgress' };
+  const turn = history.data.find((t: Wire) => t.items?.some((i: Wire) =>
+    i.type === 'userMessage' && (i.clientId === row.message || i.id === row.message)));
+  if (!turn) return { ...base, execution: 'unconfirmed' as const };
+  const outputs = turn.items.filter((i: Wire) => i.type === 'agentMessage');
+  const last = outputs.at(-1);
+  const questions = last?.questions?.map((q: Wire) => ({
+    title: redact(q.title).slice(0, 1000), options: q.options?.map((o: string) => redact(o).slice(0, 500)),
+  }));
+  return { ...base, execution: turn.status === 'inProgress' ? 'running' : turn.status, turnId: turn.id,
+    ...(last?.text ? { latestReply: redact(last.text).slice(-4000) } : {}), ...(questions?.length ? { questions } : {}) };
+}
+
+export async function followDelivery(app: AppClient, stateDir: string, threadId: string, key: string,
+  wake: DesktopMessage['wake'], open = openChat, graceMs = 4000) {
+  try {
+    if (wake !== 'none') await delay(graceMs);
+    const status = await desktopStatus(app, stateDir, threadId, key);
+    if (wake === 'none' || !('anotherTurnRunning' in status) || status.anotherTurnRunning) return status;
+    const db = openReceipts(stateDir);
+    try {
+      // 同一对话的并发请求共享一次唤醒；仍未执行时允许稍后再次打开。
+      const now = Date.now();
+      db.exec('CREATE TABLE IF NOT EXISTS desktop_wake_requests (thread TEXT PRIMARY KEY, requested_at INTEGER NOT NULL)');
+      if (!db.prepare(`INSERT INTO desktop_wake_requests VALUES (?,?) ON CONFLICT(thread)
+          DO UPDATE SET requested_at=excluded.requested_at WHERE desktop_wake_requests.requested_at <= ?`)
+        .run(threadId, now, now - 60000).changes)
+        return { ...status, wake: 'alreadyRequested' };
+      try { await open(threadId); }
+      catch (error) {
+        db.prepare('DELETE FROM desktop_wake_requests WHERE thread=? AND requested_at=?').run(threadId, now);
+        return { ...status, wake: 'failed', detail: message(error) };
+      }
+    } finally { db.close(); }
+    return { ...status, wake: 'openRequested' };
+  } catch (error) {
+    // 已取得回执后，状态查询失败不能被解释为需要重新投递。
+    return { execution: 'unconfirmed', detail: message(error) };
+  }
 }

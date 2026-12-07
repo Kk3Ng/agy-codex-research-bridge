@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { Bridge } from './bridge.ts';
-import type { DesktopMessage } from './desktop-delivery.ts';
+import type { DesktopMessage, DesktopTarget } from './desktop-delivery.ts';
 import { approvalsReviewer, message, runtimeChanges, workerSpeed } from './config.ts';
 
 export type Target = { threadId?: string; projectDir?: string };
@@ -9,6 +9,7 @@ export interface GlobalRoutes {
   use<T>(target: Target, fn: (bridge: Bridge) => Promise<T>): Promise<T>;
   readonly allowDesktopDelivery: boolean;
   sendDesktop(input: DesktopMessage): Promise<unknown>;
+  desktopStatus(input: DesktopTarget): Promise<unknown>;
 }
 export function mcp(source: Bridge | GlobalRoutes) {
   const global = 'use' in source ? source : undefined;
@@ -64,9 +65,10 @@ export function mcp(source: Bridge | GlobalRoutes) {
     );
   }
   if (global?.allowDesktopDelivery) {
+    const target = { threadId: text, key: id, expectedProject: text.optional() };
     server.registerTool('codex_send_to_desktop', {
-      description: '向指定原桌面对话直接投递一条消息。桌面保有控制，按其当前模型和权限执行；忙碌时排入下一轮。无需创建 Worker。返回原生入队回执，同条消息重试沿用 key。',
-      inputSchema: z.object({ threadId: text, key: id, prompt: text, expectedProject: text.optional() }).strict(),
+      description: '向原桌面对话投递任务或普通问题的文字答复。优先后台入队；空闲且持续排队时默认通过系统链接打开原对话，可能切换前台。wake=none 可保持窗口。accepted 只确认投递；用 codex_desktop_status 按 key 查看执行情况。重试沿用 key，新答复使用新 key。桌面处理原生审批和阻塞式提问。',
+      inputSchema: z.object({ ...target, prompt: text, wake: z.enum(['auto','none']).optional() }).strict(),
     }, async input => {
       try {
         const receipt = await global.sendDesktop(input);
@@ -74,6 +76,13 @@ export function mcp(source: Bridge | GlobalRoutes) {
       } catch (error) {
         return { isError: true, content: [{ type: 'text', text: message(error) }] };
       }
+    });
+    server.registerTool('codex_desktop_status', {
+      description: '只读核对本次投递 key 的队列、轮次和最近回复。普通问题可在授权范围内用 codex_send_to_desktop 回答。unconfirmed 表示尚无可匹配的轮次；切勿换 key 重发。',
+      inputSchema: z.object(target).strict(),
+    }, async input => {
+      try { return { content: [{ type: 'text', text: JSON.stringify(await global.desktopStatus(input)) }] }; }
+      catch (error) { return { isError: true, content: [{ type: 'text', text: message(error) }] }; }
     });
   }
   register('codex_health', '核对当前 AGY 项目绝对路径 expectedProject，再检查登录、模型、目录和调度限制。', { expectedProject: text.optional() }, (bridge, v) =>
