@@ -7,7 +7,7 @@
 | 工具 | 参数 | 返回与语义 |
 |---|---|---|
 | codex_send_to_desktop | threadId, key, prompt, delivery?, expectedTurnId?, expectedProject?, wake? | AGY 根据时机选择 steer 或 queue。省略 delivery 时沿用队列。默认后台投递，显式 wake=auto 才允许打开桌面对话。 |
-| codex_desktop_status | threadId, key, expectedProject? | 队列投递可查询排队和执行状态，轮次匹配后返回最近的文字回复与问题。当前轮引导返回原轮 ID 和接收状态，如 pendingHook、nativeAccepted 或 hookReturned。 |
+| codex_desktop_status | threadId, key, expectedProject? | 队列投递可查询排队和执行状态，轮次匹配后返回最近的文字回复与问题。当前轮引导返回原轮 ID 和接收状态。等待 hook 时还会返回 receiver 与 expiresAt。 |
 | codex_health | expectedProject? | 传入当前 AGY 项目文件夹的绝对路径，匹配后才读取账号和模型。projectDir 是注册项目，defaultCwd 是 Worker 默认研究目录，resumeThread 是指定的旧 Thread ID。旧式隔离安装的 projectDir 为 null |
 | codex_settings | expectedProject?, changes? | 省略 changes 查询项目运行参数。可修改 gpuEnabled、maxConcurrent、maxQueue、defaultTaskSeconds，更新在本项目状态库持久保存 |
 | codex_create_worker | worker, cwd?, model, effort, speed?, mode?, approvalsReviewer?, waitForWriterSeconds? | 默认使用 defaultCwd。全局服务按已有授权选择项目写入和自动审批，项目服务默认只读和用户审批。省略 speed 沿用原生设置。旧对话只绑定一个 Worker 名称，相同名称和参数可重试 |
@@ -24,6 +24,8 @@
 若当前步骤需要改用 B 目录，可传 `{"threadId":"<UUID>","key":"fix-path","delivery":"steer","prompt":"这一步改用 B 目录。"}`。桥接对该轮调用 `turn/steer`。桌面独占且启用后台引导时，由同一 thread、同一 turn 的 PostToolUse 或 Stop hook 接收。前者在工具结束后补充上下文，后者可请求 Codex 继续。长时间运行的工具可能延迟接收。原生结果不明时只按原 key 查询。[Codex hooks](https://developers.openai.com/codex/hooks)
 
 “这轮结束后再跑测试”使用 `delivery: "queue"`。默认保持当前窗口，未加载的桌面对话可能继续排队。显式传 `wake: "auto"` 时，桥接等待 4 秒，空闲且仍排队才通过系统链接打开聊天，同一对话一分钟内最多一次。[Codex 队列](https://learn.chatgpt.com/docs/cli/reference#codex-queue) · [桌面对话链接](https://learn.chatgpt.com/docs/app/commands#deep-links)
+
+当 `pendingHook` 带有 `receiver: "unconfirmed"` 时，桥接尚未在该轮见到接收端。首次等待期限为两分钟；超过期限后查原 key 会得到 `hookNotObserved`，迟到的回调也不能再领取旧消息。如果在期限内观察到同一轮的回调，`receiver` 会变为 `observedThisTurn`，长工具继续适用原有的 24 小时上限。用户已通过桌面手动引导的消息无需补发。
 
 `accepted` 表示收到队列回执。`wake: "openRequested"` 表示系统已接收打开请求。AGY 可用原 threadId 和 key 调用 `codex_desktop_status`，按本条消息的标识在最近八轮核对执行状态。原生历史暂未记录或对应轮次已超出窗口时返回 `unconfirmed`。同一任务重试要沿用原 key 和正文。Codex 在文字里提问时，AGY 可以用新 key 将答案发回原对话。原生阻塞式表单和权限审批仍需通过持有对话的客户端处理。
 

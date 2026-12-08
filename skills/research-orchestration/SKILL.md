@@ -11,6 +11,8 @@ description: 在用户主动发起的科研任务中，提出可证伪假设，�
 
 用 `codex_desktop_status(threadId, key)` 查执行状态。`nativeAccepted` 表示当前轮接受了原生引导，`pendingHook` 表示仍等原轮工具完成或准备结束，`hookReturned` 表示 hook 已把文字返回给 Codex。遇到 `nativeUnconfirmed` 或 `hookClaimed` 时核对原 key。引导结果未确认时不得复制到下一轮。遇到 `noActiveTurn` 时，只有对下一轮仍有效的内容才排队。遇到 `turnChanged` 应先重核上下文。后台投递默认保持窗口。用户允许打开聊天时可给队列消息传 `wake: "auto"`。
 
+`pendingHook` 且 `receiver: "unconfirmed"` 表示桥接尚未见到该轮的接收端。到 `expiresAt` 用原 key 核对一次。`hookNotObserved` 表示该引导已失效。用户已经改用队列并手动点了引导时，沿用用户的安排，不再补发。
+
 Codex 在文字回复里问实施细节时，结合 `latestReply`、用户给出的目标和约束，用新的稳定 key 向同一对话投递答案。仍在原轮等待补充时选 `steer`，原轮已结束时选 `queue`。涉及新的费用、数据外发、权限或用户偏好时先向用户确认。原生审批和阻塞式输入表单由桌面处理。
 
 用户选择独立 Worker 时，每次传所选项目绝对路径 `projectDir`，同一项目里为新对话取唯一的 Worker 名称，后续沿用。独占旧对话的 Worker 每次传同一 threadId，将 health 返回的 resumeThread 与链接核对。首次无目标的 health 可用于检查全局服务。

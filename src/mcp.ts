@@ -80,7 +80,7 @@ export function mcp(source: Bridge | GlobalRoutes) {
       }
     });
     server.registerTool('codex_desktop_status', {
-      description: '用原 key 核对投递。队列回执可匹配轮次、回复和文字问题。引导回执返回原轮 ID 与接收状态。pendingHook 仍在等待，hookReturned 表示已交还 Codex。结果待核实时沿用原 key。',
+      description: '用原 key 核对投递。队列回执可匹配轮次、回复和文字问题。pendingHook 的 receiver 和 expiresAt 表示接收端是否在本轮出现及等待期限。hookNotObserved 表示原引导已失效，hookReturned 表示已交还 Codex。已另行投递时无需重发。',
       inputSchema: z.object(target).strict(),
     }, async input => {
       try { return { content: [{ type: 'text', text: JSON.stringify(await global.desktopStatus(input)) }] }; }

@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AppClient, RpcError, type Wire } from './protocol.ts';
 import { message, parseThreadLink, redact } from './config.ts';
-import { initSteers, steerRow } from './desktop-steering.ts';
+import { hookObserved, hookReceiptInfo, initSteers, steerRow } from './desktop-steering.ts';
 
 export type DesktopTarget = { threadId: string; key: string; expectedProject?: string };
 export type DesktopMessage = DesktopTarget & { prompt: string; wake?: 'auto' | 'none'; delivery?: 'steer' | 'queue'; expectedTurnId?: string };
@@ -74,7 +74,7 @@ export async function deliverSteer(app: AppClient, dir: string, threadId: string
     const steer = steerRow(db, threadId, key);
     if (!steer) throw Error('此 key 已用于队列投递，重试须沿用 queue');
     if (input.expectedTurnId && input.expectedTurnId !== steer.turn) throw Error('此 key 已绑定其他轮次');
-    return { threadId, key, delivery: 'steer' as const, turnId: steer.turn, state: steer.state };
+    return { threadId, key, delivery: 'steer' as const, turnId: steer.turn, state: steer.state, ...hookReceiptInfo(steer) };
   };
   try {
     initSteers(db);
@@ -109,8 +109,10 @@ export async function deliverSteer(app: AppClient, dir: string, threadId: string
         else state = 'nativeRejected';
       }
     }
+    const waiting = state === 'pendingHook';
+    if (waiting && hookObserved(db, threadId, turn.id)) state = 'pendingKnownHook';
     db.prepare('UPDATE desktop_steers SET state=?,prompt=? WHERE thread=? AND key=?')
-      .run(state, state === 'pendingHook' ? input.prompt : null, threadId, key);
+      .run(state, waiting ? input.prompt : null, threadId, key);
     return receipt()!;
   } finally { db.close(); }
 }
@@ -157,7 +159,7 @@ export async function desktopStatus(app: AppClient, stateDir: string, threadId: 
     if (state === 'nativeUnconfirmed' && turn?.items?.some((i: Wire) => i.type === 'userMessage' && i.clientId === row.message))
       state = 'nativeAccepted';
     if (state === 'pendingHook' && turn && !detached && turn.status !== 'inProgress') state = 'turnEnded';
-    return { threadId, key, delivery: 'steer', turnId: steer.turn, state,
+    return { threadId, key, delivery: 'steer', turnId: steer.turn, state, ...hookReceiptInfo({ ...steer, state }),
       execution: detached ? 'unconfirmed' : turn?.status === 'inProgress' ? 'running' : (turn?.status ?? 'unconfirmed') };
   }
   const base = { threadId, key, queuedSubmissionId: row.receipt };
