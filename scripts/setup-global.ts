@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { inside, projectServerName, readConfig } from '../src/config.ts';
+import { desktopHome, inside, projectServerName, readConfig } from '../src/config.ts';
 import { globalBase, globalName, globalRegistry, globalSettings } from '../src/global.ts';
 import { installSkill } from './install-skill.ts';
 import { codexPreference, discoverCodexBinary, resolveCodexBinary, windowsStore } from '../src/codex-binary.ts';
@@ -49,11 +49,11 @@ export async function setupGlobal(args: string[]) {
   const { values } = parseArgs({ args, options: {
     global: { type: 'boolean' }, help: { type: 'boolean' }, codex: { type: 'string' },
     'allow-write': { type: 'boolean' }, 'allow-auto-review': { type: 'boolean' },
-    'allow-desktop-delivery': { type: 'boolean' },
+    'allow-desktop-delivery': { type: 'boolean' }, 'allow-background-steer': { type: 'boolean' },
     'migrate-project': { type: 'string' },
   } });
   if (values.help) {
-    console.log('node scripts/setup.ts --global [--codex 原生可执行文件] [--allow-desktop-delivery] [--allow-write] [--allow-auto-review] [--migrate-project 已安装的AGY项目路径]');
+    console.log('node scripts/setup.ts --global [--codex 原生可执行文件] [--allow-desktop-delivery] [--allow-background-steer] [--allow-write] [--allow-auto-review] [--migrate-project 已安装的AGY项目路径]');
     return;
   }
   const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
@@ -74,9 +74,43 @@ export async function setupGlobal(args: string[]) {
   const resolved = realpathSync.native(await resolveCodexBinary(preference));
   const settings = globalSettings.parse({ ...saved.data, codex: preference === windowsStore ? windowsStore : codexPreference(resolved),
     ...(values['allow-desktop-delivery'] ? { allowDesktopDelivery: true } : {}),
+    ...(values['allow-background-steer'] ? { allowBackgroundSteer: true } : {}),
     ...(values['allow-write'] ? { allowWrite: true } : {}),
     ...(values['allow-auto-review'] ? { allowAutoReview: true } : {}) });
   if (settings.allowAutoReview && !settings.allowWrite) throw Error('--allow-auto-review 需要先启用 --allow-write');
+  if (settings.allowBackgroundSteer && !settings.allowDesktopDelivery) throw Error('后台引导需要先启用 --allow-desktop-delivery');
+  if (values['allow-background-steer']) {
+    const hookFile = path.join(desktopHome(), 'hooks.json');
+    checkPath(hookFile, desktopHome());
+    const before = jsonFile(hookFile);
+    const hooks = { ...before.data.hooks };
+    if (before.data.hooks !== undefined && (!before.data.hooks || typeof before.data.hooks !== 'object' || Array.isArray(before.data.hooks)))
+      throw Error('无法合并已有的 Codex hooks 配置');
+    const script = fileURLToPath(new URL('./desktop-steer-hook.ts', import.meta.url));
+    const quote = (arg: string) => {
+      if (process.platform !== 'win32') return "'" + arg.replaceAll("'", "'\\''") + "'";
+      if (/["%`$!\r\n]/.test(arg)) throw Error('安装路径含 shell 特殊字符，请为 hook 选择常规安装路径');
+      return '"' + arg.replaceAll('\\', '/') + '"';
+    };
+    const oldCommand = [process.execPath, script, file].map(quote).join(' ');
+    // Windows PowerShell 把引号开头的可执行路径当成字符串。保留盘符或 UNC 前缀在引号外，
+    // 这样 PowerShell 和 cmd 都能直接启动同一个绝对路径，参数仍逐个引用。
+    const command = process.platform === 'win32'
+      ? oldCommand.replace(/^"([A-Za-z]:\/|\/\/)/, '$1"')
+      : oldCommand;
+    for (const event of ['PostToolUse','Stop']) {
+      const groups = hooks[event] ?? [];
+      if (!Array.isArray(groups)) throw Error('已有 hook 的事件配置格式不正确：' + event);
+      const entry = (cmd: string) => ({ hooks: [{ type: 'command', command: cmd, timeout: 5,
+        ...(event === 'PostToolUse' ? { additionalContextLimit: 8192 } : {}) }] });
+      const keep = groups.filter(group => command === oldCommand || !isDeepStrictEqual(group, entry(oldCommand)));
+      if (!keep.some(group => group.hooks?.some((h: {command?: string}) => h.command === command)))
+        keep.push(entry(command));
+      hooks[event] = keep;
+    }
+    save(before, { ...before.data, hooks }, true);
+    console.log('请在 Codex /hooks 中核对并信任 AGY 的 PostToolUse 与 Stop 命令。');
+  }
   let local: ReturnType<typeof jsonFile> | undefined, localName: string | undefined;
   if (values['migrate-project']) {
     const project = realpathSync.native(path.resolve(values['migrate-project']));

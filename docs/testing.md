@@ -93,6 +93,12 @@ npm run compare -- <测试bridge.json> <模型> <effort>
 
 第一条创建独立 Thread、读能力并对自己的子进程做故障恢复，不提交模型任务。带选项的 Harness 验收和 compare 使用订阅推理。--controls 在 allowGoals=true 时附测 Goal；--artifact 需要在空测试目录启用 allowWrite。脚本会创建具名测试 Thread，保留在原生历史中。已打开的 AGY 服务与验收脚本使用不同状态目录。
 
+## 桌面当前轮引导
+
+Windows 实机验收使用独立的原生 App Server 连接验证了两种情况。持有轮次的连接接受 `turn/steer`，另一个连接访问同一活动轮次时返回 `thread not found`。跨进程的只读快照还可能把仍在执行的轮次显示为 `interrupted`，因此后台引导始终核对原始 turn ID。
+
+在 Codex CLI 信任两条命令后，分别用临时只读对话测试了 `PostToolUse` 和 `Stop`。初始提示不含验收词。工具完成或原轮即将结束时，后台 hook 返回随机生成的验收词，Codex 在同一轮回复中复述了它。投递回执 `hookReturned` 仅表示 Codex 收到了 hook 输出。需要确认模型是否采纳时应核对实际回复。
+
 ## 仍需在 AGY Desktop 完成的验收
 
 1. 用户主动打开安装生成的 agy-workspace，在默认 Gemini 会话发送 README 中的只读检查。确认工具名、真实 Astra 目录及工作目录与独立自检一致。

@@ -1,0 +1,64 @@
+import { expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { AppClient, RpcError, type Wire } from '../src/protocol.ts';
+import { deliverMessage, deliverSteer, desktopStatus } from '../src/desktop-delivery.ts';
+import { serveSteerHook, targetStateDir } from '../src/desktop-steering.ts';
+
+it('原生优先，桌面独占时仅原轮 hook 领取；换轮、超时及并发重试都不会重复发送', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'agy-steering-'));
+  const threadId = randomUUID(), turnId = randomUUID(), file = path.join(root, 'global.json');
+  const dir = targetStateDir(file, 'thread:' + threadId);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, JSON.stringify({allowDesktopDelivery:true, allowBackgroundSteer:true}));
+  const app = new AppClient('fixture', root, threadId, false, true);
+  const turn: Wire = { id: turnId, status: 'inProgress', items: [] };
+  let result: 'accept' | 'foreign' | 'lost' = 'accept', steerCalls = 0;
+  vi.spyOn(app, 'call').mockImplementation(async (method, p = {}) => {
+    expect(p.threadId).toBe(threadId);
+    if (method === 'thread/turns/list') return {data:[turn]};
+    if (method === 'thread/read') return {thread:{id:threadId,status:{type:'notLoaded'}}};
+    expect(method).toBe('turn/steer');
+    expect(p.expectedTurnId).toBe(turnId);
+    steerCalls++;
+    if (result === 'foreign') throw new RpcError(-32600, 'thread not found');
+    if (result === 'lost') throw Error('connection closed');
+    return {turnId};
+  });
+  const send = (key: string) => deliverSteer(app, dir, threadId, {threadId,key,prompt:'把 A 改为 B',expectedTurnId:turnId}, true);
+  const check = (key: string) => desktopStatus(app,dir,threadId,key);
+  const event = {session_id:threadId,turn_id:turnId,hook_event_name:'PostToolUse'};
+  const output = vi.fn(async (_value: object) => {});
+  try {
+    const [a,b] = await Promise.all([send('native'),send('native')]);
+    expect([a.state,b.state]).toContain('nativeAccepted');
+    expect((await send('native')).state).toBe('nativeAccepted');
+    expect(steerCalls).toBe(1);
+    await expect(deliverMessage(app,dir,threadId,'native','把 A 改为 B')).rejects.toThrow('steer');
+    turn.status='interrupted'; result='foreign';
+    expect((await send('background')).state).toBe('pendingHook');
+    expect(await check('background')).toMatchObject({state:'pendingHook',execution:'unconfirmed'});
+    await serveSteerHook(file,{...event,session_id:randomUUID()},output);
+    await serveSteerHook(file,{...event,turn_id:randomUUID()},output);
+    expect(output).not.toHaveBeenCalled();
+    await Promise.all([serveSteerHook(file,event,output),serveSteerHook(file,event,output)]);
+    expect(output).toHaveBeenCalledTimes(1);
+    expect(output).toHaveBeenCalledWith({hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:expect.stringContaining('把 A 改为 B')}});
+    expect((await send('background')).state).toBe('hookReturned');
+    await send('stop');
+    await serveSteerHook(file,{...event,hook_event_name:'Stop'},output);
+    expect(output).toHaveBeenLastCalledWith({decision:'block',reason:expect.stringContaining('把 A 改为 B')});
+    result='lost';
+    expect((await send('timeout')).state).toBe('nativeUnconfirmed');
+    expect((await send('timeout')).state).toBe('nativeUnconfirmed');
+    await serveSteerHook(file,event,output);
+    expect(output).toHaveBeenCalledTimes(2);
+    turn.status='completed';
+    expect((await send('late')).state).toBe('noActiveTurn');
+    turn.id=randomUUID();turn.status='inProgress';
+    expect((await send('late')).state).toBe('turnChanged');
+    expect(steerCalls).toBe(4);
+  } finally { rmSync(root, {recursive:true,force:true}); }
+});

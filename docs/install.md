@@ -2,6 +2,10 @@
 
 ## 全局安装
 
+要让 AGY 在桌面持有对话时后台引导当前轮，运行 `node scripts/setup.ts --global --allow-desktop-delivery --allow-background-steer`。安装器会在用户的 Codex hooks.json 中添加 PostToolUse 和 Stop。首次需要在 Codex CLI 输入 `/hooks`，核对两条命令指向本仓库的 scripts/desktop-steer-hook.ts 并信任。Codex 按定义记录信任。可在同一界面禁用。
+
+Windows 商店版 CLI 若提示 `this CLI has no complete local package` 并退出，可用 `codex --no-daemon` 打开同一管理界面。升级后只需在 AGY 的插件页重启 `agy-codex-global`。工具说明中出现 `delivery` 的 `steer` 与 `queue` 两个选项表示这个连接已加载新版。
+
 希望桌面一直开着原聊天时，可运行 `node scripts/setup.ts --global --allow-desktop-delivery`（PowerShell 安装脚本用 `-Global -AllowDesktopDelivery`）。在 AGY 重载全局服务后，新工具 `codex_send_to_desktop` 会把任务送入指定原对话。此选项授权沿用桌面当前的模型、权限和审批。Worker 的 allowWrite、GPU 与审批设置只约束桥接启动的 Worker。现有安装重跑会保留设置；撤销投递授权可在私有 global.json 将 allowDesktopDelivery 设为 false 后重载。
 
 运行 `node scripts/setup.ts --global`，在 AGY 的 MCP Servers 中重载服务，或重启一次 AGY。同一用户的各个聊天都可以发现 `agy-codex-global`。安装器合并 `~/.gemini/config/mcp_config.json`，同时安装全局 Skill。可传 `--codex` 指定原生可执行文件。Windows 安装脚本对应 `-Global`。运行 `node scripts/check-install.ts --global` 可检查工具发现，在末尾加对话链接可核对对应目录与权限。[AGY 官方配置位置](https://antigravity.google/docs/customization-discovery/)

@@ -35,6 +35,24 @@ it('全局安装可合并空文件、迁移旧项目和重复运行，保留其�
     expect(load(globalFile).allowDesktopDelivery).toBe(false);
     setup('--global', '--allow-desktop-delivery');
     expect(load(globalFile).allowDesktopDelivery).toBe(true);
+    const hookFile = path.join(home, '.codex/hooks.json');
+    const custom = { hooks: [{ type: 'command', command: 'custom-stop' }] };
+    writeFileSync(hookFile, JSON.stringify({ hooks: { Stop: [custom] } }));
+    setup('--global', '--allow-background-steer');
+    setup('--global', '--allow-background-steer');
+    expect(load(globalFile).allowBackgroundSteer).toBe(true);
+    const hooks = load(hookFile).hooks;
+    expect(hooks.Stop).toHaveLength(2);
+    expect(hooks.Stop[0]).toEqual(custom);
+    expect(hooks.PostToolUse).toHaveLength(1);
+    const command = hooks.PostToolUse[0].hooks[0].command;
+    expect(hooks.Stop[1].hooks[0].command).toBe(command);
+    if (process.platform === 'win32') {
+      // Windows 的原生 Codex 使用 PowerShell 时也必须能启动绝对路径带空格的 Node。
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+        input: '{}', stdio: 'pipe',
+      });
+    }
     writeFileSync(registry, JSON.stringify({ ...first, flag: 1, mcpServers: { ...first.mcpServers, other: { command: 'keep' } } }));
     const migrate = () => setup('--global', '--migrate-project', project, '--allow-write', '--allow-auto-review');
     migrate();
@@ -98,6 +116,8 @@ it('两个全局 MCP 客户端按指定链接交错接管，空闲释放后可�
       const [a, b] = InMemoryTransport.createLinkedPair();
       await mcp(route).connect(b); await client.connect(a);
     }
+    const tool = (await clients[0].listTools()).tools.find(t => t.name === 'codex_send_to_desktop');
+    expect(tool?.inputSchema.properties?.delivery).toMatchObject({ enum: ['queue','steer'] });
     const call = async (i: number, name: string, args: Record<string, unknown>) => {
       const r = await clients[i].callTool({ name, arguments: args });
       const body = (r.content as { text: string }[])[0].text;

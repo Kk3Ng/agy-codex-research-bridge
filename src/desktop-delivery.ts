@@ -7,9 +7,10 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AppClient, RpcError, type Wire } from './protocol.ts';
 import { message, parseThreadLink, redact } from './config.ts';
+import { initSteers, steerRow } from './desktop-steering.ts';
 
 export type DesktopTarget = { threadId: string; key: string; expectedProject?: string };
-export type DesktopMessage = DesktopTarget & { prompt: string; wake?: 'auto' | 'none' };
+export type DesktopMessage = DesktopTarget & { prompt: string; wake?: 'auto' | 'none'; delivery?: 'steer' | 'queue'; expectedTurnId?: string };
 
 function openReceipts(stateDir: string) {
   const db = new DatabaseSync(path.join(stateDir, 'desktop-deliveries.sqlite'));
@@ -30,6 +31,7 @@ export async function deliverMessage(app: AppClient, stateDir: string, threadId:
     const row = db.prepare('SELECT digest,message,receipt FROM deliveries WHERE thread=? AND key=?')
       .get(threadId, key)!;
     if (row.digest !== digest) throw Error('同一投递 key 已用于其他消息；新任务请换 key');
+    if (!fresh && steerRow(db, threadId, key)) throw Error('此 key 已用于当前轮引导，重试须沿用 steer');
     const accepted = (receipt: string) => ({ threadId, key, state: 'accepted', queuedSubmissionId: receipt });
     if (typeof row.receipt === 'string') return accepted(row.receipt);
     const save = (queued: Wire) => {
@@ -61,6 +63,66 @@ export async function deliverMessage(app: AppClient, stateDir: string, threadId:
   } finally { db.close(); }
 }
 
+export async function deliverSteer(app: AppClient, dir: string, threadId: string, input: DesktopMessage, allowHook: boolean) {
+  if (input.prompt.length > 4000) throw Error('当前轮引导最多 4000 字符');
+  const db = openReceipts(dir);
+  const key = input.key, digest = createHash('sha256').update(input.prompt).digest('hex');
+  const receipt = () => {
+    const row = db.prepare('SELECT digest FROM deliveries WHERE thread=? AND key=?').get(threadId, key);
+    if (!row) return;
+    if (row.digest !== digest) throw Error('同一投递 key 已用于其他消息');
+    const steer = steerRow(db, threadId, key);
+    if (!steer) throw Error('此 key 已用于队列投递，重试须沿用 queue');
+    if (input.expectedTurnId && input.expectedTurnId !== steer.turn) throw Error('此 key 已绑定其他轮次');
+    return { threadId, key, delivery: 'steer' as const, turnId: steer.turn, state: steer.state };
+  };
+  try {
+    initSteers(db);
+    const saved = receipt();
+    if (saved) return saved;
+    const [turn] = await recentDesktopTurns(app, threadId, 1, 'summary');
+    if (input.expectedTurnId && turn?.id && turn.id !== input.expectedTurnId)
+      return { threadId, key, delivery: 'steer', state: 'turnChanged', turnId: input.expectedTurnId };
+    if (typeof turn?.id !== 'string' || (turn.status !== 'inProgress' && !await detachedSnapshot(app, threadId, turn)))
+      return { threadId, key, delivery: 'steer', state: 'noActiveTurn', turnId: input.expectedTurnId ?? null };
+    const clientId = randomUUID();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = receipt();
+      if (existing) { db.exec('COMMIT'); return existing; }
+      db.prepare('INSERT INTO deliveries VALUES (?,?,?,?,NULL)').run(threadId, key, digest, clientId);
+      db.prepare("INSERT INTO desktop_steers(thread,key,turn,state) VALUES (?,?,?,'nativeUnconfirmed')").run(threadId, key, turn.id);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+
+    let state = 'nativeUnconfirmed';
+    try {
+      const result = await app.call('turn/steer', { threadId, expectedTurnId: turn.id, clientUserMessageId: clientId,
+        input: [{ type: 'text', text: input.prompt }] });
+      if (result.turnId === turn.id) state = 'nativeAccepted';
+    } catch (error) {
+      // 只有明确的原生拒绝才可改走 hook。超时或响应遗失时保留原 key 防止双投。
+      if (error instanceof RpcError) {
+        if (/no active turn|turn.*(mismatch|not active)/i.test(error.message)) state = 'turnEnded';
+        else if (error.code === -32601 || /thread not found|thread .*not loaded/i.test(error.message))
+          state = allowHook ? 'pendingHook' : 'unavailable';
+        else state = 'nativeRejected';
+      }
+    }
+    db.prepare('UPDATE desktop_steers SET state=?,prompt=? WHERE thread=? AND key=?')
+      .run(state, state === 'pendingHook' ? input.prompt : null, threadId, key);
+    return receipt()!;
+  } finally { db.close(); }
+}
+
+// 独立 App Server 会把另一个进程仍在执行的最新轮次投影成 interrupted。
+// 只能以该 ID 尝试原生引导或等待拥有者的同轮 hook，不能据此宣布已经中断。
+async function detachedSnapshot(app: AppClient, threadId: string, turn: Wire | undefined) {
+  if (turn?.status !== 'interrupted') return false;
+  const r = await app.call('thread/read', { threadId, includeTurns: false });
+  return r.thread?.id === threadId && r.thread.status?.type === 'notLoaded';
+}
+
 async function openChat(threadId: string) {
   const url = 'codex://threads/' + parseThreadLink(threadId);
   const exec = promisify(execFile);
@@ -79,33 +141,31 @@ export async function desktopStatus(app: AppClient, stateDir: string, threadId: 
   if (!existsSync(file)) throw Error('该对话没有这个投递 key');
   const db = new DatabaseSync(file, { readOnly: true });
   let row;
+  let steer;
   try {
     db.exec('PRAGMA busy_timeout=5000');
     row = db.prepare('SELECT message,receipt FROM deliveries WHERE thread=? AND key=?').get(threadId, key);
+    steer = steerRow(db, threadId, key);
   }
   finally { db.close(); }
   if (!row) throw Error('该对话没有这个投递 key');
+  if (steer) {
+    const turns = await recentDesktopTurns(app, threadId, 8, steer.state === 'nativeUnconfirmed' ? 'full' : 'summary');
+    const turn = turns.find(t => t.id === steer.turn);
+    const detached = turn === turns[0] && await detachedSnapshot(app, threadId, turn);
+    let state = steer.state;
+    if (state === 'nativeUnconfirmed' && turn?.items?.some((i: Wire) => i.type === 'userMessage' && i.clientId === row.message))
+      state = 'nativeAccepted';
+    if (state === 'pendingHook' && turn && !detached && turn.status !== 'inProgress') state = 'turnEnded';
+    return { threadId, key, delivery: 'steer', turnId: steer.turn, state,
+      execution: detached ? 'unconfirmed' : turn?.status === 'inProgress' ? 'running' : (turn?.status ?? 'unconfirmed') };
+  }
   const base = { threadId, key, queuedSubmissionId: row.receipt };
   let queued = false;
   for await (const entry of app.pages('thread/queue/list', { threadId })) {
     if (entry.clientUserMessageId === row.message) { queued = true; break; }
   }
-  const limit = queued ? 1 : 8;
-  let turns: Wire[];
-  try {
-    const page = await app.call('thread/turns/list', {
-      threadId, sortDirection: 'desc', limit, itemsView: queued ? 'summary' : 'full',
-    });
-    turns = page.data;
-  } catch (error) {
-    // 同一版 Codex 的部分本地对话只提供旧的整段历史接口。
-    if (!(error instanceof RpcError) || (error.code !== -32601 && !/list_turns is not supported/i.test(error.message)))
-      throw error;
-    const { thread } = await app.call('thread/read', { threadId, includeTurns: true });
-    if (thread?.id !== threadId || !Array.isArray(thread.turns)) throw Error('无法核对原生对话历史');
-    turns = thread.turns.slice(-limit).reverse();
-  }
-  if (!Array.isArray(turns)) throw Error('Codex 没有返回可核对的轮次列表');
+  const turns = await recentDesktopTurns(app, threadId, queued ? 1 : 8, queued ? 'summary' : 'full');
   if (queued) return { ...base, execution: 'queued' as const, anotherTurnRunning: turns[0]?.status === 'inProgress' };
   const turn = turns.find((t: Wire) => t.items?.some((i: Wire) =>
     i.type === 'userMessage' && (i.clientId === row.message || i.id === row.message)));
@@ -117,6 +177,21 @@ export async function desktopStatus(app: AppClient, stateDir: string, threadId: 
   }));
   return { ...base, execution: turn.status === 'inProgress' ? 'running' : turn.status, turnId: turn.id,
     ...(last?.text ? { latestReply: redact(last.text).slice(-4000) } : {}), ...(questions?.length ? { questions } : {}) };
+}
+
+async function recentDesktopTurns(app: AppClient, threadId: string, limit: number, itemsView: 'summary' | 'full'): Promise<Wire[]> {
+  try {
+    const page = await app.call('thread/turns/list', { threadId, sortDirection: 'desc', limit, itemsView });
+    if (!Array.isArray(page.data)) throw Error('Codex 没有返回可核对的轮次列表');
+    return page.data;
+  } catch (error) {
+    // 同一版 Codex 的部分本地对话只提供旧的整段历史接口。
+    if (!(error instanceof RpcError) || (error.code !== -32601 && !/list_turns is not supported/i.test(error.message)))
+      throw error;
+    const { thread } = await app.call('thread/read', { threadId, includeTurns: true });
+    if (thread?.id !== threadId || !Array.isArray(thread.turns)) throw Error('无法核对原生对话历史');
+    return thread.turns.slice(-limit).reverse();
+  }
 }
 
 export async function followDelivery(app: AppClient, stateDir: string, threadId: string, key: string,

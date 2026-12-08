@@ -1,12 +1,12 @@
 import path from 'node:path';
 import { homedir } from 'node:os';
-import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { z } from 'zod';
 import { Bridge } from './bridge.ts';
 import { AppClient, inspectProtocol, type Protocol } from './protocol.ts';
 import { defaultWorkerHome, desktopHome, overlaps, parseThreadLink, readConfig, validateConfig, workspace, type Config } from './config.ts';
-import { deliverMessage, desktopStatus, followDelivery, type DesktopMessage, type DesktopTarget } from './desktop-delivery.ts';
+import { deliverMessage, deliverSteer, desktopStatus, followDelivery, type DesktopMessage, type DesktopTarget } from './desktop-delivery.ts';
+import { targetStateDir } from './desktop-steering.ts';
 import { codexPreference, resolveCodexBinary } from './codex-binary.ts';
 import type { GlobalRoutes, Target } from './mcp.ts';
 
@@ -22,6 +22,7 @@ export const globalSettings = z.object({
   allowWrite: z.boolean().default(false),
   allowAutoReview: z.boolean().default(false),
   allowDesktopDelivery: z.boolean().default(false),
+  allowBackgroundSteer: z.boolean().default(false),
 }).strict();
 export function readGlobal(file: string) {
   return globalSettings.parse(JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
@@ -82,7 +83,7 @@ export class GlobalBridge implements GlobalRoutes {
       throw Error('请选择研究项目目录，桥接与 AGY 的配置目录不可作为项目');
     return validateConfig({
       codex: app.binary, codexHome: app.codexHome, resumeThread: app.resumeThread,
-      stateDir: path.join(path.dirname(this.file), 'targets', createHash('sha256').update(key).digest('hex')),
+      stateDir: targetStateDir(this.file, key),
       projectDir: cwd, roots: [cwd], maxConcurrent: app.resumeThread ? 1 : 2,
       allowWrite: this.settings.allowWrite, allowAutoReview: this.settings.allowAutoReview,
     }, this.file);
@@ -103,8 +104,15 @@ export class GlobalBridge implements GlobalRoutes {
   }
   async sendDesktop(input: DesktopMessage) {
     return this.withDesktop(input, async (app, dir, thread) => {
+      if (input.delivery === 'steer') {
+        // 已由本实例持有的原对话可直接使用拥有轮次的连接，无需重新接管。
+        const entry = this.entries.get('thread:' + thread);
+        const send = (owner: AppClient) => deliverSteer(owner, dir, thread, input, this.settings.allowBackgroundSteer);
+        return entry && !entry.closing ? this.use({ threadId: thread }, b => send(b.app)) : send(app);
+      }
+      if (input.expectedTurnId) throw Error('expectedTurnId 仅用于 steer');
       const receipt = await deliverMessage(app, dir, thread, input.key, input.prompt);
-      const progress = await followDelivery(app, dir, thread, input.key, input.wake);
+      const progress = await followDelivery(app, dir, thread, input.key, input.wake ?? 'none');
       return { ...progress, ...receipt };
     });
   }

@@ -15,7 +15,7 @@ export function mcp(source: Bridge | GlobalRoutes) {
   const global = 'use' in source ? source : undefined;
   const routeHelp = '每次调用显式传同一 threadId（Codex 链接或 UUID）接续桌面对话，或传 projectDir（项目绝对路径）使用独立 Worker。';
   const desktopHelp = global?.allowDesktopDelivery ?
-    '用户贴已有对话并要求继续、转交或接管时，默认直接调用 codex_send_to_desktop，只投递消息，保留桌面控制。' : '';
+    '用户给出原对话时，用 codex_send_to_desktop。由你根据上下文选 delivery：当轮纠错、约束或补充用 steer，后续独立任务用 queue。遵循用户明确指定的时机。' : '';
   const server = new McpServer(
     { name: 'agy-codex-research-bridge', version: '0.1.0' },
     {
@@ -67,8 +67,10 @@ export function mcp(source: Bridge | GlobalRoutes) {
   if (global?.allowDesktopDelivery) {
     const target = { threadId: text, key: id, expectedProject: text.optional() };
     server.registerTool('codex_send_to_desktop', {
-      description: '向原桌面对话投递任务或普通问题的文字答复。优先后台入队；空闲且持续排队时默认通过系统链接打开原对话，可能切换前台。wake=none 可保持窗口。accepted 只确认投递；用 codex_desktop_status 按 key 查看执行情况。重试沿用 key，新答复使用新 key。桌面处理原生审批和阻塞式提问。',
-      inputSchema: z.object({ ...target, prompt: text, wake: z.enum(['auto','none']).optional() }).strict(),
+      description: '自行判断投递时机。改变当前操作、纠正方向用 steer；下一步或独立任务用 queue。steer 只投到核对过的运行轮次；pendingHook 等待该轮的后台 hook，nativeUnconfirmed 须按原 key 查证。noActiveTurn 时仅在内容仍适合下一轮时改用 queue。默认保持窗口，显式 wake=auto 允许排队后打开对话。审批仍由 Codex 处理。',
+      inputSchema: z.object({ ...target, prompt: text, delivery: z.enum(['queue','steer']).optional()
+        .describe('请按语义选择。旧调用省略时排队。'), expectedTurnId: text.optional().describe('已知当前轮次时传入，防止改到下一轮'),
+        wake: z.enum(['auto','none']).optional() }).strict(),
     }, async input => {
       try {
         const receipt = await global.sendDesktop(input);
@@ -78,7 +80,7 @@ export function mcp(source: Bridge | GlobalRoutes) {
       }
     });
     server.registerTool('codex_desktop_status', {
-      description: '只读核对本次投递 key 的队列、轮次和最近回复。普通问题可在授权范围内用 codex_send_to_desktop 回答。unconfirmed 表示尚无可匹配的轮次；切勿换 key 重发。',
+      description: '用原 key 核对投递。队列回执可匹配轮次、回复和文字问题。引导回执返回原轮 ID 与接收状态。pendingHook 仍在等待，hookReturned 表示已交还 Codex。结果待核实时沿用原 key。',
       inputSchema: z.object(target).strict(),
     }, async input => {
       try { return { content: [{ type: 'text', text: JSON.stringify(await global.desktopStatus(input)) }] }; }
