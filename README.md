@@ -25,6 +25,8 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm run setup -- --global --allow-desktop-delivery
 ```
 
+**训练还在跑，突然想让 Codex「先别进第二阶段」？** 给上面的安装命令加上 `--allow-background-steer --enable-experiment-wait`。让 Codex 单独启动实验并用 `wait_for_experiment` 等待。你在 AGY 说一声，原聊天就能提前醒来处理这条引导，后台训练继续跑。[可唤醒等待的用法](docs/tools.md)
+
 > 把这项任务发到 codex://threads/<UUID>：跑一下刚才讨论的测试，把第一个失败的原因告诉我。我在 Codex 里看。
 
 已有项目服务时，可以在上面的命令末尾加 `--migrate-project "<AGY 项目目录>"`，保留绑定过的 Worker、任务记录和授权。具体用法见[全局安装](docs/install.md#全局安装)。

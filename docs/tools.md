@@ -1,5 +1,13 @@
 # MCP 接口
 
+Codex 桌面原轮可以调用 `agy_experiment.wait_for_experiment`。例如，单独启动实验，约定完成时创建本次运行专用的标记，然后等待：
+
+```json
+{"untilFile":"runs/experiment-42/finished.json","timeoutSeconds":1800}
+```
+
+等待工具每半秒在本机检查一次；它只检测标记是否存在。省略 `untilFile` 时等待引导或到期。单次等待默认 15 分钟，上限 1 小时。返回 `steer` 时按 `message` 处理本轮的新指令，AGY 查原 key 会看到 `waitClaimed`。若原生接口或并行 hook 已领取消息，等待可返回 `steerHandledElsewhere`。`fileReady` 表示标记已出现，进入下一阶段前应核对实验结果。`timeout` 表示等待时间已到。训练进程由调用方独立管理。普通 `wait` 和已经开始的工具调用继续沿用各自的行为。
+
 全局服务 `agy-codex-global` 的每项工具额外接受一个目标。接续桌面对话传 `threadId`（UUID 或完整链接）；使用项目独立 Worker 传 `projectDir`（绝对路径）。查结果、调整设置、重试提交时都要沿用原目标。无参数的 `codex_health` 只检查全局服务发现。
 
 所有调用通过本地 stdio，成功值为 MCP 文本内容中的 JSON。校验或原生错误返回 isError。默认模式在受检 Codex 上提供 10 个工具，旧对话模式提供其中 9 个，原生 Goal 由桌面操作者管理。Worker 名称为最多 64 位的字母、数字、点、下划线或连字符，首字符为字母或数字。

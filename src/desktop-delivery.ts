@@ -12,7 +12,7 @@ import { hookObserved, hookReceiptInfo, initSteers, reserveQueueReplacement, ste
 export type DesktopTarget = { threadId: string; key: string; expectedProject?: string };
 export type DesktopMessage = DesktopTarget & { prompt: string; wake?: 'auto' | 'none'; delivery?: 'steer' | 'queue'; expectedTurnId?: string; replacePendingSteer?: boolean };
 
-function openReceipts(stateDir: string) {
+export function openReceipts(stateDir: string) {
   const db = new DatabaseSync(path.join(stateDir, 'desktop-deliveries.sqlite'));
   db.exec(`PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS deliveries (

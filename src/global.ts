@@ -88,7 +88,7 @@ export class GlobalBridge implements GlobalRoutes {
       allowWrite: this.settings.allowWrite, allowAutoReview: this.settings.allowAutoReview,
     }, this.file);
   }
-  private async withDesktop<T>(input: DesktopTarget, run: (app: AppClient, stateDir: string, thread: string) => Promise<T>) {
+  private async withDesktop<T>(input: Pick<DesktopTarget, 'threadId' | 'expectedProject'>, run: (app: AppClient, stateDir: string, thread: string, cwd: string) => Promise<T>) {
     if (!this.allowDesktopDelivery || this.stopping) throw Error('全局桌面投递未启用或服务正在关闭');
     const thread = parseThreadLink(input.threadId);
     const profile = this.profileFor(thread, undefined);
@@ -99,8 +99,12 @@ export class GlobalBridge implements GlobalRoutes {
         throw Error('原对话的工作目录与 expectedProject 不一致');
       const cfg = profile ?? this.targetConfig('thread:' + thread, app, cwd);
       workspace(cfg, cwd);
-      return await run(app, cfg.stateDir, thread);
+      return await run(app, cfg.stateDir, thread, cwd);
     } finally { await app.stop(); }
+  }
+  async desktopWaitTarget(threadId: string) {
+    if (!this.settings.allowBackgroundSteer) throw Error('全局后台引导尚未启用');
+    return this.withDesktop({ threadId }, async (_app, dir, _thread, cwd) => ({ dir, cwd }));
   }
   async sendDesktop(input: DesktopMessage) {
     if (input.replacePendingSteer && input.delivery !== 'queue') throw Error('改投须明确指定 delivery=queue');

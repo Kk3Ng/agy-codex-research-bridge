@@ -12,6 +12,7 @@ export function installSkill(skill: string) {
     if (current !== bundled.toString().replace(/\r\n/g, '\n')) {
       // 只升级与已发布版本完全一致的 Skill。
       const bundledVersions = [
+        '75630a0308015e707a327293db1be9f20256b6374eb0ac23d2df09ebbd8bf00f',
         '1f651c41037058c59b76746fe36ab1afe66c0304f37d2688107d6676ea09bc0a',
         '11bbd4a7c12960bc106c9e36cee5564df4d30f6f8653c106f462d845f3eaac40',
         '0bb3f63d745639b832ef9fe8e154244e5d753ae603f054aacaffc81093a8a887',

@@ -36,6 +36,7 @@ export function hookObserved(db: DatabaseSync, thread: string, turn: string) {
 }
 
 export function hookReceiptInfo(row: Record<string, unknown>) {
+  if (row.state === 'waitClaimed') return { detail: '原轮的实验等待工具已领取引导。是否已按指令行动请核对桌面回复。' };
   if (row.state === 'queueRetryable') return { detail: '原引导已撤回；队列明确拒绝了请求。可用原 key 和正文再次投递 queue。' };
   if (row.state === 'hookNotObserved') return { detail: '两分钟内未确认原轮的 hook 接收端，此引导已失效。已另行投递时无需重发。' };
   if (row.state !== 'pendingHook' || typeof row.deadline !== 'number') return {};
@@ -47,6 +48,13 @@ export function hookReceiptInfo(row: Record<string, unknown>) {
 export function reserveQueueReplacement(db: DatabaseSync, thread: string, key: string) {
   return !!db.prepare(`UPDATE desktop_steers SET state='replacedByQueue',prompt=NULL
     WHERE thread=? AND key=? AND (${pending} OR state IN ('hookNotObserved','expired','queueRetryable'))`).run(thread, key).changes;
+}
+
+// 等待工具与 hook 共用一次性的领取条件。调用者只处理自己的轮次。
+export function claimSteer(db: DatabaseSync, thread: string, turn: string, state: 'hookClaimed' | 'waitClaimed') {
+  return db.prepare(`UPDATE desktop_steers SET state=? WHERE rowid=(
+    SELECT rowid FROM desktop_steers WHERE thread=? AND turn=? AND ${pending} AND unixepoch() < ${deadline} ORDER BY rowid LIMIT 1)
+    RETURNING key,prompt`).get(state, thread, turn);
 }
 
 type HookEvent = { hook_event_name?: string; session_id?: string; turn_id?: string };
@@ -81,9 +89,7 @@ export async function serveSteerHook(file: string, event: HookEvent, write: (val
     db.prepare(`UPDATE desktop_steers SET state='pendingKnownHook' WHERE thread=? AND turn=?
       AND state IN ('pendingHook','awaitingFirstHook') AND unixepoch() < ${deadline}`).run(thread, turn);
     // 并行工具可同时完成。每条引导只分配给一个 hook，且只能由原轮次领取。
-    const row = db.prepare(`UPDATE desktop_steers SET state='hookClaimed' WHERE rowid=(
-      SELECT rowid FROM desktop_steers WHERE thread=? AND turn=? AND ${pending} AND unixepoch() < ${deadline} ORDER BY rowid LIMIT 1)
-      RETURNING key,prompt`).get(thread, turn);
+    const row = claimSteer(db, thread, turn, 'hookClaimed');
     if (!row) return;
     const context = 'AGY 转来的用户级补充消息，请在原有权限与审批范围内处理：\n' +
       JSON.stringify({ message: row.prompt });

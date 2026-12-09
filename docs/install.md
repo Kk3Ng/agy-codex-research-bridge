@@ -1,5 +1,7 @@
 # 安装、注册与回滚
 
+需要在实验运行期间接收 AGY 的即时引导时，运行 `node scripts/setup.ts --global --allow-desktop-delivery --allow-background-steer --enable-experiment-wait`。安装器在 **Codex** 的用户配置中注册 `agy_experiment`，只提供一个等待工具。AGY 继续使用原来的全局桥接。适用于本地桌面聊天，Codex 需加载更新后的工具列表。可从 Codex 的 MCP 设置中单独移除该服务。
+
 ## 全局安装
 
 要让 AGY 在桌面持有对话时后台引导当前轮，运行 `node scripts/setup.ts --global --allow-desktop-delivery --allow-background-steer`。安装器会在用户的 Codex hooks.json 中添加 PostToolUse 和 Stop。首次需要在 Codex CLI 输入 `/hooks`，核对两条命令指向本仓库的 scripts/desktop-steer-hook.ts 并信任。Codex 按定义记录信任。可在同一界面禁用。

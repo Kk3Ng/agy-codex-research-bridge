@@ -40,6 +40,14 @@ it('全局安装可合并空文件、迁移旧项目和重复运行，保留其�
     writeFileSync(hookFile, JSON.stringify({ hooks: { Stop: [custom] } }));
     setup('--global', '--allow-background-steer');
     setup('--global', '--allow-background-steer');
+    const codexConfig = path.join(home,'.codex/config.toml');
+    writeFileSync(codexConfig, '# keep comment\n[mcp_servers.other]\ncommand = "other"\n');
+    setup('--global', '--enable-experiment-wait');
+    const registeredWait = readFileSync(codexConfig,'utf8');
+    expect(registeredWait).toContain('# keep comment');
+    expect(registeredWait).toContain('[mcp_servers.agy_experiment]');
+    setup('--global', '--enable-experiment-wait');
+    expect(readFileSync(codexConfig,'utf8')).toBe(registeredWait);
     expect(load(globalFile).allowBackgroundSteer).toBe(true);
     const hooks = load(hookFile).hooks;
     expect(hooks.Stop).toHaveLength(2);

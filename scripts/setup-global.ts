@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { desktopHome, inside, projectServerName, readConfig } from '../src/config.ts';
 import { globalBase, globalName, globalRegistry, globalSettings } from '../src/global.ts';
@@ -45,15 +46,42 @@ function save(before: ReturnType<typeof jsonFile>, data: object, backup = false)
     }
   } finally { rmSync(temporary, { force: true }); }
 }
+
+function installExperimentWait(globalFile: string) {
+  const file = path.join(desktopHome(), 'config.toml');
+  checkPath(file, desktopHome());
+  const raw = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
+  const parse = (value: string) => parseToml(value.replace(/^\uFEFF/, ''));
+  const table = parse(raw ?? '').mcp_servers as Record<string, any> | undefined;
+  const entry = { command: process.execPath, args: [fileURLToPath(new URL('./experiment-mcp.ts', import.meta.url)), globalFile],
+    tool_timeout_sec: 3660 };
+  const existing = table?.agy_experiment;
+  if (existing !== undefined) {
+    if (existing.command !== entry.command || !isDeepStrictEqual(existing.args, entry.args) ||
+        existing.enabled === false || !(existing.tool_timeout_sec >= entry.tool_timeout_sec))
+      throw Error('Codex 已有不同的 agy_experiment 配置，请先核对；已保留原配置');
+    return;
+  }
+  const contents = (raw ?? '') + '\n' + stringifyToml({ mcp_servers: { agy_experiment: entry } });
+  parse(contents);
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  if (raw === undefined) { writeFileSync(file, contents, { flag: 'wx', mode: 0o600 }); return; }
+  const tmp = file + '.' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(tmp, contents, { flag: 'wx', mode: 0o600 });
+    if (readFileSync(file, 'utf8') !== raw) throw Error('Codex 配置已被修改，请重试');
+    renameSync(tmp, file);
+  } finally { rmSync(tmp, { force: true }); }
+}
 export async function setupGlobal(args: string[]) {
   const { values } = parseArgs({ args, options: {
     global: { type: 'boolean' }, help: { type: 'boolean' }, codex: { type: 'string' },
     'allow-write': { type: 'boolean' }, 'allow-auto-review': { type: 'boolean' },
     'allow-desktop-delivery': { type: 'boolean' }, 'allow-background-steer': { type: 'boolean' },
-    'migrate-project': { type: 'string' },
+    'migrate-project': { type: 'string' }, 'enable-experiment-wait': { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('node scripts/setup.ts --global [--codex 原生可执行文件] [--allow-desktop-delivery] [--allow-background-steer] [--allow-write] [--allow-auto-review] [--migrate-project 已安装的AGY项目路径]');
+    console.log('node scripts/setup.ts --global [--codex 原生可执行文件] [--allow-desktop-delivery] [--allow-background-steer] [--enable-experiment-wait] [--allow-write] [--allow-auto-review] [--migrate-project 已安装的AGY项目路径]');
     return;
   }
   const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
@@ -79,6 +107,7 @@ export async function setupGlobal(args: string[]) {
     ...(values['allow-auto-review'] ? { allowAutoReview: true } : {}) });
   if (settings.allowAutoReview && !settings.allowWrite) throw Error('--allow-auto-review 需要先启用 --allow-write');
   if (settings.allowBackgroundSteer && !settings.allowDesktopDelivery) throw Error('后台引导需要先启用 --allow-desktop-delivery');
+  if (values['enable-experiment-wait'] && !settings.allowBackgroundSteer) throw Error('实验等待需要启用 --allow-background-steer');
   if (values['allow-background-steer']) {
     const hookFile = path.join(desktopHome(), 'hooks.json');
     checkPath(hookFile, desktopHome());
@@ -148,6 +177,7 @@ export async function setupGlobal(args: string[]) {
   }
   installSkill(skill);
   save(saved, settings);
+  if (values['enable-experiment-wait']) installExperimentWait(file);
   save(registry, { ...registry.data, mcpServers: { ...registry.data.mcpServers,
     [globalName]: { ...entry, command: process.execPath, args: [main, '--global', file], timeoutSeconds: 180 },
   } }, true);
