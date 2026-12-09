@@ -3,11 +3,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-// 首次等接收端报到只给即时引导两分钟；已见过本轮 hook 的长工具沿用原有一天上限。
-const discoverySeconds = 120;
-const confirmedSeconds = 86400;
-const pending = "state IN ('pendingHook','pendingKnownHook')";
-const deadline = `created + CASE state WHEN 'pendingKnownHook' THEN ${confirmedSeconds} ELSE ${discoverySeconds} END`;
+// 旧版已告知调用方 pendingHook 会在两分钟后失效，不能让这些消息在升级后重新生效。
+const pending = "state IN ('pendingHook','awaitingFirstHook','pendingKnownHook')";
+const deadline = "created + CASE state WHEN 'pendingHook' THEN 120 ELSE 86400 END";
 
 export function targetStateDir(file: string, key: string) {
   return path.join(path.dirname(file), 'targets', createHash('sha256').update(key).digest('hex'));
@@ -25,8 +23,9 @@ export function steerRow(db: DatabaseSync, thread: string, key: string) {
   return db.prepare(`SELECT turn,
     CASE WHEN ${pending} AND unixepoch() >= ${deadline} THEN
       CASE state WHEN 'pendingHook' THEN 'hookNotObserved' ELSE 'expired' END
-      WHEN state='pendingKnownHook' THEN 'pendingHook' ELSE state END AS state,
+      WHEN ${pending} THEN 'pendingHook' ELSE state END AS state,
     CASE WHEN ${pending} THEN ${deadline} END AS deadline,
+    state='awaitingFirstHook' AND unixepoch() >= created+120 AS delayed,
     CASE WHEN ${pending} THEN state='pendingKnownHook' END AS observed
     FROM desktop_steers WHERE thread=? AND key=?`).get(thread, key);
 }
@@ -37,9 +36,17 @@ export function hookObserved(db: DatabaseSync, thread: string, turn: string) {
 }
 
 export function hookReceiptInfo(row: Record<string, unknown>) {
+  if (row.state === 'queueRetryable') return { detail: '原引导已撤回；队列明确拒绝了请求。可用原 key 和正文再次投递 queue。' };
   if (row.state === 'hookNotObserved') return { detail: '两分钟内未确认原轮的 hook 接收端，此引导已失效。已另行投递时无需重发。' };
   if (row.state !== 'pendingHook' || typeof row.deadline !== 'number') return {};
-  return { receiver: row.observed ? 'observedThisTurn' : 'unconfirmed', expiresAt: new Date(row.deadline * 1000).toISOString() };
+  return { receiver: row.observed ? 'observedThisTurn' : 'unconfirmed', expiresAt: new Date(row.deadline * 1000).toISOString(),
+    ...(row.delayed ? { detail: '仍等待原轮工具结束或 Stop；长工具期间可继续等待。若需改投队列，用同一 key 和正文并传 replacePendingSteer=true。' } : {}) };
+}
+
+// 和 hook 的领取竞争同一行。只有一个调用能取得排队权；已领取及原生结果不明时不能转投。
+export function reserveQueueReplacement(db: DatabaseSync, thread: string, key: string) {
+  return !!db.prepare(`UPDATE desktop_steers SET state='replacedByQueue',prompt=NULL
+    WHERE thread=? AND key=? AND (${pending} OR state IN ('hookNotObserved','expired','queueRetryable'))`).run(thread, key).changes;
 }
 
 type HookEvent = { hook_event_name?: string; session_id?: string; turn_id?: string };
@@ -72,7 +79,7 @@ export async function serveSteerHook(file: string, event: HookEvent, write: (val
     db.prepare(`UPDATE desktop_steers SET state=CASE state WHEN 'pendingHook' THEN 'hookNotObserved' ELSE 'expired' END,
       prompt=NULL WHERE thread=? AND ${pending} AND unixepoch() >= ${deadline}`).run(thread);
     db.prepare(`UPDATE desktop_steers SET state='pendingKnownHook' WHERE thread=? AND turn=?
-      AND state='pendingHook' AND unixepoch() < ${deadline}`).run(thread, turn);
+      AND state IN ('pendingHook','awaitingFirstHook') AND unixepoch() < ${deadline}`).run(thread, turn);
     // 并行工具可同时完成。每条引导只分配给一个 hook，且只能由原轮次领取。
     const row = db.prepare(`UPDATE desktop_steers SET state='hookClaimed' WHERE rowid=(
       SELECT rowid FROM desktop_steers WHERE thread=? AND turn=? AND ${pending} AND unixepoch() < ${deadline} ORDER BY rowid LIMIT 1)

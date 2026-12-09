@@ -67,9 +67,10 @@ export function mcp(source: Bridge | GlobalRoutes) {
   if (global?.allowDesktopDelivery) {
     const target = { threadId: text, key: id, expectedProject: text.optional() };
     server.registerTool('codex_send_to_desktop', {
-      description: '自行判断投递时机。改变当前操作、纠正方向用 steer；下一步或独立任务用 queue。steer 只投到核对过的运行轮次；pendingHook 等待该轮的后台 hook，nativeUnconfirmed 须按原 key 查证。noActiveTurn 时仅在内容仍适合下一轮时改用 queue。默认保持窗口，显式 wake=auto 允许排队后打开对话。审批仍由 Codex 处理。',
+      description: '改变当前操作或纠正方向用 steer，下一步或独立任务用 queue。pendingHook 等待原轮工具结束，超过两分钟仍可领取。若明确需要改投队列，传 replacePendingSteer=true 并沿用原 key 和正文。nativeUnconfirmed 须按原 key 查证。noActiveTurn 时仅在内容仍适合下一轮时排队。默认保持窗口，显式 wake=auto 允许排队后打开对话。审批仍由 Codex 处理。',
       inputSchema: z.object({ ...target, prompt: text, delivery: z.enum(['queue','steer']).optional()
         .describe('请按语义选择。旧调用省略时排队。'), expectedTurnId: text.optional().describe('已知当前轮次时传入，防止改到下一轮'),
+        replacePendingSteer: z.boolean().optional().describe('仅用于明确改投 queue：沿用原 steer 的 key 和正文。已领取时拒绝重复发送。'),
         wake: z.enum(['auto','none']).optional() }).strict(),
     }, async input => {
       try {

@@ -103,6 +103,7 @@ export class GlobalBridge implements GlobalRoutes {
     } finally { await app.stop(); }
   }
   async sendDesktop(input: DesktopMessage) {
+    if (input.replacePendingSteer && input.delivery !== 'queue') throw Error('改投须明确指定 delivery=queue');
     return this.withDesktop(input, async (app, dir, thread) => {
       if (input.delivery === 'steer') {
         // 已由本实例持有的原对话可直接使用拥有轮次的连接，无需重新接管。
@@ -111,7 +112,7 @@ export class GlobalBridge implements GlobalRoutes {
         return entry && !entry.closing ? this.use({ threadId: thread }, b => send(b.app)) : send(app);
       }
       if (input.expectedTurnId) throw Error('expectedTurnId 仅用于 steer');
-      const receipt = await deliverMessage(app, dir, thread, input.key, input.prompt);
+      const receipt = await deliverMessage(app, dir, thread, input.key, input.prompt, input.replacePendingSteer);
       const progress = await followDelivery(app, dir, thread, input.key, input.wake ?? 'none');
       return { ...progress, ...receipt };
     });

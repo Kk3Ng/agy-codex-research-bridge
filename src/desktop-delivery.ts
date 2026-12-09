@@ -7,10 +7,10 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AppClient, RpcError, type Wire } from './protocol.ts';
 import { message, parseThreadLink, redact } from './config.ts';
-import { hookObserved, hookReceiptInfo, initSteers, steerRow } from './desktop-steering.ts';
+import { hookObserved, hookReceiptInfo, initSteers, reserveQueueReplacement, steerRow } from './desktop-steering.ts';
 
 export type DesktopTarget = { threadId: string; key: string; expectedProject?: string };
-export type DesktopMessage = DesktopTarget & { prompt: string; wake?: 'auto' | 'none'; delivery?: 'steer' | 'queue'; expectedTurnId?: string };
+export type DesktopMessage = DesktopTarget & { prompt: string; wake?: 'auto' | 'none'; delivery?: 'steer' | 'queue'; expectedTurnId?: string; replacePendingSteer?: boolean };
 
 function openReceipts(stateDir: string) {
   const db = new DatabaseSync(path.join(stateDir, 'desktop-deliveries.sqlite'));
@@ -22,16 +22,24 @@ function openReceipts(stateDir: string) {
 }
 
 // 每次投递只申请一条本地回执。多个 AGY 进程可并行投递，桌面始终持有原生对话。
-export async function deliverMessage(app: AppClient, stateDir: string, threadId: string, key: string, prompt: string) {
+export async function deliverMessage(app: AppClient, stateDir: string, threadId: string, key: string, prompt: string, replacePendingSteer = false) {
   const db = openReceipts(stateDir);
   try {
     const digest = createHash('sha256').update(prompt).digest('hex');
-    const fresh = db.prepare('INSERT OR IGNORE INTO deliveries VALUES (?,?,?,?,NULL)')
+    let dispatch = !replacePendingSteer && !!db.prepare('INSERT OR IGNORE INTO deliveries VALUES (?,?,?,?,NULL)')
       .run(threadId, key, digest, randomUUID()).changes;
     const row = db.prepare('SELECT digest,message,receipt FROM deliveries WHERE thread=? AND key=?')
-      .get(threadId, key)!;
+      .get(threadId, key);
+    if (!row) throw Error('改投需要原引导的 key 和正文');
     if (row.digest !== digest) throw Error('同一投递 key 已用于其他消息；新任务请换 key');
-    if (!fresh && steerRow(db, threadId, key)) throw Error('此 key 已用于当前轮引导，重试须沿用 steer');
+    const steer = dispatch ? undefined : steerRow(db, threadId, key);
+    if (replacePendingSteer && !steer) throw Error('这个 key 没有对应的当前轮引导');
+    if (steer && steer.state !== 'replacedByQueue') {
+      if (!replacePendingSteer && steer.state !== 'queueRetryable') throw Error('此 key 已用于当前轮引导，重试须沿用 steer');
+      dispatch = reserveQueueReplacement(db, threadId, key);
+      if (!dispatch && steerRow(db, threadId, key)?.state !== 'replacedByQueue')
+        throw Error('原引导已领取或原生结果待核实，不能重复入队。请查原 key');
+    }
     const accepted = (receipt: string) => ({ threadId, key, state: 'accepted', queuedSubmissionId: receipt });
     if (typeof row.receipt === 'string') return accepted(row.receipt);
     const save = (queued: Wire) => {
@@ -40,7 +48,7 @@ export async function deliverMessage(app: AppClient, stateDir: string, threadId:
       db.prepare('UPDATE deliveries SET receipt=? WHERE thread=? AND key=?').run(queued.id, threadId, key);
       return accepted(queued.id);
     };
-    if (!fresh) {
+    if (!dispatch) {
       // 上次可能已入队但尚未落回执。只能核对，不能盲目重发已被桌面消费的消息。
       for await (const queued of app.pages('thread/queue/list', { threadId }))
         if (queued.clientUserMessageId === row.message) return save(queued);
@@ -54,9 +62,11 @@ export async function deliverMessage(app: AppClient, stateDir: string, threadId:
         threadId, clientUserMessageId: row.message, input: [{ type: 'text', text: prompt }],
       });
     } catch (error) {
-      if (error instanceof RpcError && [-32601, -32602, -32600].includes(error.code))
-        db.prepare('DELETE FROM deliveries WHERE thread=? AND key=? AND message=? AND receipt IS NULL')
+      if (error instanceof RpcError && [-32601, -32602, -32600].includes(error.code)) {
+        if (steer) db.prepare("UPDATE desktop_steers SET state='queueRetryable' WHERE thread=? AND key=? AND state='replacedByQueue'").run(threadId, key);
+        else db.prepare('DELETE FROM deliveries WHERE thread=? AND key=? AND message=? AND receipt IS NULL')
           .run(threadId, key, row.message);
+      }
       throw error;
     }
     return save(result.queuedSubmission);
@@ -72,7 +82,8 @@ export async function deliverSteer(app: AppClient, dir: string, threadId: string
     if (!row) return;
     if (row.digest !== digest) throw Error('同一投递 key 已用于其他消息');
     const steer = steerRow(db, threadId, key);
-    if (!steer) throw Error('此 key 已用于队列投递，重试须沿用 queue');
+    if (!steer || steer.state === 'replacedByQueue' || steer.state === 'queueRetryable')
+      throw Error('此 key 已用于队列投递，重试须沿用 queue 和原正文');
     if (input.expectedTurnId && input.expectedTurnId !== steer.turn) throw Error('此 key 已绑定其他轮次');
     return { threadId, key, delivery: 'steer' as const, turnId: steer.turn, state: steer.state, ...hookReceiptInfo(steer) };
   };
@@ -110,7 +121,7 @@ export async function deliverSteer(app: AppClient, dir: string, threadId: string
       }
     }
     const waiting = state === 'pendingHook';
-    if (waiting && hookObserved(db, threadId, turn.id)) state = 'pendingKnownHook';
+    if (waiting) state = hookObserved(db, threadId, turn.id) ? 'pendingKnownHook' : 'awaitingFirstHook';
     db.prepare('UPDATE desktop_steers SET state=?,prompt=? WHERE thread=? AND key=?')
       .run(state, waiting ? input.prompt : null, threadId, key);
     return receipt()!;
@@ -151,7 +162,7 @@ export async function desktopStatus(app: AppClient, stateDir: string, threadId: 
   }
   finally { db.close(); }
   if (!row) throw Error('该对话没有这个投递 key');
-  if (steer) {
+  if (steer && steer.state !== 'replacedByQueue') {
     const turns = await recentDesktopTurns(app, threadId, 8, steer.state === 'nativeUnconfirmed' ? 'full' : 'summary');
     const turn = turns.find(t => t.id === steer.turn);
     const detached = turn === turns[0] && await detachedSnapshot(app, threadId, turn);
