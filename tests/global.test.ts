@@ -53,6 +53,8 @@ it('全局安装可合并空文件、迁移旧项目和重复运行，保留其�
     expect(hooks.Stop).toHaveLength(2);
     expect(hooks.Stop[0]).toEqual(custom);
     expect(hooks.PostToolUse).toHaveLength(1);
+    expect(hooks.PreCompact).toHaveLength(1);
+    expect(hooks.PostCompact).toHaveLength(1);
     const command = hooks.PostToolUse[0].hooks[0].command;
     expect(hooks.Stop[1].hooks[0].command).toBe(command);
     if (process.platform === 'win32') {

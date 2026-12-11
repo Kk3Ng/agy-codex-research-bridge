@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { recordDesktopPhase } from './desktop-runtime.ts';
 
 // 旧版已告知调用方 pendingHook 会在两分钟后失效，不能让这些消息在升级后重新生效。
 const pending = "state IN ('pendingHook','awaitingFirstHook','pendingKnownHook')";
@@ -63,7 +64,8 @@ const readJson = (file: string) => JSON.parse(readFileSync(file, 'utf8').replace
 
 export async function serveSteerHook(file: string, event: HookEvent, write: (value: object) => Promise<void>) {
   const { session_id: thread, turn_id: turn, hook_event_name: name } = event;
-  if (!thread || !turn || !uuid.test(thread) || !uuid.test(turn) || (name !== 'PostToolUse' && name !== 'Stop')) return;
+  if (!thread || !turn || !uuid.test(thread) || !uuid.test(turn) || !name ||
+      !['PostToolUse','Stop','PreCompact','PostCompact'].includes(name)) return;
   const settings = readJson(file);
   if (!settings.allowDesktopDelivery || !settings.allowBackgroundSteer) return;
   let dir = targetStateDir(file, 'thread:' + thread);
@@ -79,6 +81,9 @@ export async function serveSteerHook(file: string, event: HookEvent, write: (val
   const db = new DatabaseSync(dbFile);
   try {
     db.exec('PRAGMA busy_timeout=1000');
+    recordDesktopPhase(db, thread, turn, name);
+    // 压缩事件只记录阶段，不注入消息、不拦截压缩，也不冒充引导接收端。
+    if (name === 'PreCompact' || name === 'PostCompact') return;
     // 仅在已有该对话投递库时记录。其他聊天不产生文件，接收依据来自真正运行 hook 的客户端。
     db.exec('CREATE TABLE IF NOT EXISTS desktop_hook_receiver (thread TEXT PRIMARY KEY, turn TEXT NOT NULL)');
     db.prepare(`INSERT INTO desktop_hook_receiver VALUES (?,?) ON CONFLICT(thread) DO UPDATE SET turn=excluded.turn

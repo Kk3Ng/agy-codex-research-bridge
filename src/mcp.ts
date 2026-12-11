@@ -81,7 +81,7 @@ export function mcp(source: Bridge | GlobalRoutes) {
       }
     });
     server.registerTool('codex_desktop_status', {
-      description: '用原 key 核对本条投递所在轮次、回复和文字问题。execution=unconfirmed 表示当前查询连接无法确认执行状态，桌面可能仍在运行或整理上下文，请沿用原聊天与原 key 查询。interrupted 的具体原因仍需证据确认。pendingHook 的 receiver 和 expiresAt 表示接收端与等待期限，hookReturned 或 waitClaimed 表示已被原轮领取。',
+      description: '用原 key 核对本条投递所在轮次、回复和文字问题。execution=running 表示仍在运行，compacting 表示正在压缩上下文，completed/failed/interrupted 为该轮终态。statusSource、observedAt 和 lastActivityAt 提供判断来源与时间。currentTurn 描述聊天最新轮次，旧投递结束不代表整个聊天停止；unconfirmed 表示无法可靠确认，沿用原聊天与原 key，不盲目补发。interrupted 不等于用户手动中断。pendingHook 的 receiver、expiresAt 描述引导接收端与期限，和执行状态分别判断；hookReturned/waitClaimed 表示原轮已领取。',
       inputSchema: z.object(target).strict(),
     }, async input => {
       try { return { content: [{ type: 'text', text: JSON.stringify(await global.desktopStatus(input)) }] }; }

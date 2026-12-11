@@ -100,6 +100,16 @@ node scripts/approval.ts /absolute/path/to/bridge.json APPROVAL_ID
 
 如需在 AGY 对话里按需开关本机 GPU，在原项目的 setup 命令加 `--allow-gpu-control`（PowerShell 为 `-AllowGpuControl`）并重载一次项目桥接。这个参数沿用现有 GPU 初始状态。之后直接在 AGY 调整即可，项目运行参数和预约的 Worker 设置都会跨重启保存。
 
+## 桌面执行状态
+
+`codex_desktop_status` 将投递回执与执行状态分开。`running` 表示该轮仍在执行，`compacting` 表示正在压缩上下文，`completed`、`failed`、`interrupted` 表示该轮结束。`currentTurn` 始终描述聊天最新轮次；旧投递已完成或中断时，最新轮次仍可能继续执行。`receiver: unconfirmed` 仅表示尚未观察到引导接收 hook，不代表 Codex 已停止。
+
+独立 App Server 可能把桌面仍在执行的轮次投影成 `interrupted`。新版只读桌面的原始轮次记录，并观察该聊天实际持有的 OS 写入锁来校验运行状态；不获取锁、不改写 Codex 历史。返回的 `statusSource`、`observedAt` 和 `lastActivityAt` 便于核对来源与进展时间。长时间等待工具时，没有新输出不等于中断。真实中断的具体原因仍需另外核对，不能直接归因于用户点击停止。
+
+压缩阶段使用官方 `PreCompact` / `PostCompact` hooks。升级后运行 `node scripts/setup.ts --global --allow-background-steer`，在 Codex CLI `/hooks` 中核对并信任新增的两项命令。已加载的旧聊天需在空闲时重新加载后才能观察新 hooks；无需改聊天 ID。hooks 只写桥接自己的阶段记录，不输出提示、不阻断压缩。已有的 `PostToolUse` / `Stop` 引导功能保持原样。[官方 hooks 说明](https://learn.chatgpt.com/docs/hooks)
+
+Windows 使用只读锁探测；macOS/Linux 尝试用本机 `lsof` 查询明确的写锁，未提供锁信息时不会猜测运行状态。历史库缺失、版本不兼容、权限不足或执行端失联时仍可能返回 `unconfirmed`。压缩 hook 尚未加载时可确认轮次仍在运行，但不能进一步区分压缩阶段。
+
 ## 卸载与回滚
 
 独立安装可先在 AGY 禁用 MCP，再从项目移除 agy-workspace 文件夹。手动注册可删除本项目的单个 MCP 条目及其 Skill 目录，或在确认无后续变更时还原安装前的备份。停止 MCP 后备份 bridge.json、整个 stateDir 及研究文件；数据库活跃时不能只复制主 sqlite 文件而遗漏 WAL。升级回滚时一并还原匹配版本源码、锁文件和停服状态库，运行 npm ci 后重新自检。原生会话继续由 Codex 管理；关闭 Worker 只退订，清理实验目录和 Codex 会话由操作者另行决定。

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { AppClient, RpcError, type Wire } from './protocol.ts';
 import { message, parseThreadLink, redact } from './config.ts';
 import { hookObserved, hookReceiptInfo, initSteers, reserveQueueReplacement, steerRow } from './desktop-steering.ts';
+import { localDesktopExecution, type Execution } from './desktop-runtime.ts';
 
 export type DesktopTarget = { threadId: string; key: string; expectedProject?: string };
 export type DesktopMessage = DesktopTarget & { prompt: string; wake?: 'auto' | 'none'; delivery?: 'steer' | 'queue'; expectedTurnId?: string; replacePendingSteer?: boolean };
@@ -137,9 +138,12 @@ async function detachedSnapshot(app: AppClient, threadId: string, turn: Wire | u
   return r.thread.status?.type !== 'idle';
 }
 
-async function desktopExecution(app: AppClient, threadId: string, turn: Wire | undefined):
-  Promise<{ execution: string; detail?: string }> {
+async function desktopExecution(app: AppClient, dir: string, threadId: string, turn: Wire | undefined): Promise<Execution> {
   if (!turn) return { execution: 'unconfirmed' };
+  if (turn.status === 'inProgress' || (turn.status === 'interrupted' && !Number.isFinite(turn.completedAt) && turn.error == null)) {
+    const local = await localDesktopExecution(app.codexHome, dir, threadId, turn.id);
+    if (local && (local.execution !== 'unconfirmed' || turn.status !== 'inProgress')) return local;
+  }
   if (turn.status === 'inProgress') return { execution: 'running' };
   try {
     if (!await detachedSnapshot(app, threadId, turn))
@@ -178,13 +182,15 @@ export async function desktopStatus(app: AppClient, stateDir: string, threadId: 
   if (steer && steer.state !== 'replacedByQueue') {
     const turns = await recentDesktopTurns(app, threadId, 8, steer.state === 'nativeUnconfirmed' ? 'full' : 'summary');
     const turn = turns.find(t => t.id === steer.turn);
-    const progress = await desktopExecution(app, threadId, turn);
+    const progress = await desktopExecution(app, stateDir, threadId, turn);
+    const currentTurn = { turnId: turns[0]?.id ?? null,
+      ...(turn === turns[0] ? progress : await desktopExecution(app, stateDir, threadId, turns[0])) };
     let state = steer.state;
     if (state === 'nativeUnconfirmed' && turn?.items?.some((i: Wire) => i.type === 'userMessage' && i.clientId === row.message))
       state = 'nativeAccepted';
     if (state === 'pendingHook' && ['completed','failed','interrupted'].includes(progress.execution)) state = 'turnEnded';
     return { threadId, key, delivery: 'steer', turnId: steer.turn, state, ...hookReceiptInfo({ ...steer, state }),
-      ...progress };
+      ...progress, currentTurn };
   }
   const base = { threadId, key, queuedSubmissionId: row.receipt };
   let queued = false;
@@ -193,20 +199,24 @@ export async function desktopStatus(app: AppClient, stateDir: string, threadId: 
   }
   const turns = await recentDesktopTurns(app, threadId, queued ? 1 : 8, queued ? 'summary' : 'full');
   if (queued) {
-    const progress = await desktopExecution(app, threadId, turns[0]);
-    const anotherTurnRunning = turns[0] && progress.execution === 'unconfirmed' ? null : progress.execution === 'running';
+    const progress = await desktopExecution(app, stateDir, threadId, turns[0]);
+    const anotherTurnRunning = turns[0] && progress.execution === 'unconfirmed' ? null : ['running','compacting'].includes(progress.execution);
     return { ...base, execution: 'queued' as const, anotherTurnRunning,
+      currentTurn: { turnId: turns[0]?.id ?? null, ...progress },
       ...(progress.detail ? { detail: progress.detail } : {}) };
   }
   const turn = turns.find((t: Wire) => t.items?.some((i: Wire) =>
     i.type === 'userMessage' && (i.clientId === row.message || i.id === row.message)));
-  if (!turn) return { ...base, execution: 'unconfirmed' as const };
+  const progress = await desktopExecution(app, stateDir, threadId, turn);
+  const currentTurn = { turnId: turns[0]?.id ?? null,
+    ...(turn === turns[0] ? progress : await desktopExecution(app, stateDir, threadId, turns[0])) };
+  if (!turn) return { ...base, execution: 'unconfirmed' as const, currentTurn };
   const outputs = turn.items.filter((i: Wire) => i.type === 'agentMessage');
   const last = outputs.at(-1);
   const questions = last?.questions?.map((q: Wire) => ({
     title: redact(q.title).slice(0, 1000), options: q.options?.map((o: string) => redact(o).slice(0, 500)),
   }));
-  return { ...base, ...await desktopExecution(app, threadId, turn), turnId: turn.id,
+  return { ...base, ...progress, turnId: turn.id, currentTurn,
     ...(last?.text ? { latestReply: redact(last.text).slice(-4000) } : {}), ...(questions?.length ? { questions } : {}) };
 }
 

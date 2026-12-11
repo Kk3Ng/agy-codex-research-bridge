@@ -127,7 +127,7 @@ export async function setupGlobal(args: string[]) {
     const command = process.platform === 'win32'
       ? oldCommand.replace(/^"([A-Za-z]:\/|\/\/)/, '$1"')
       : oldCommand;
-    for (const event of ['PostToolUse','Stop']) {
+    for (const event of ['PostToolUse','Stop','PreCompact','PostCompact']) {
       const groups = hooks[event] ?? [];
       if (!Array.isArray(groups)) throw Error('已有 hook 的事件配置格式不正确：' + event);
       const entry = (cmd: string) => ({ hooks: [{ type: 'command', command: cmd, timeout: 5,
@@ -138,7 +138,7 @@ export async function setupGlobal(args: string[]) {
       hooks[event] = keep;
     }
     save(before, { ...before.data, hooks }, true);
-    console.log('请在 Codex /hooks 中核对并信任 AGY 的 PostToolUse 与 Stop 命令。');
+    console.log('请在 Codex /hooks 中核对并信任 AGY 的 PostToolUse、Stop、PreCompact 与 PostCompact 命令。');
   }
   let local: ReturnType<typeof jsonFile> | undefined, localName: string | undefined;
   if (values['migrate-project']) {

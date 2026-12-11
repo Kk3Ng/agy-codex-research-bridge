@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { AppClient, RpcError, type Wire } from '../src/protocol.ts';
 import { deliverMessage, desktopStatus, followDelivery } from '../src/desktop-delivery.ts';
+import * as runtime from '../src/desktop-runtime.ts';
 
 it('仅投递连接无法订阅、启动或中断原对话，也不能向其他对话写入', () => {
   const thread = randomUUID(), app = new AppClient('fixture', tmpdir(), thread, false, true);
@@ -49,6 +50,9 @@ it('空闲时按对话合并唤醒，忙碌或仅后台投递时不打开；仅�
       { type: 'agentMessage', text: '选哪个划分？', questions: [{ title: '数据划分', options: ['A','B'] }] }] });
     expect(await desktopStatus(app, dir, thread, 'one')).toMatchObject({ execution: 'completed', turnId: 'correct',
       latestReply: '选哪个划分？', questions: [{ title: '数据划分', options: ['A','B'] }] });
+    turns.unshift({id:'new-running',status:'inProgress',items:[]});
+    expect(await desktopStatus(app,dir,thread,'one')).toMatchObject({execution:'completed',turnId:'correct',
+      currentTurn:{turnId:'new-running',execution:'running'}});
     rpc.mockResolvedValueOnce({ data: [] }).mockRejectedValueOnce(new RpcError(-32600, 'list_turns is not supported yet'))
       .mockResolvedValueOnce({ thread: { id: thread, turns: [...turns].reverse() } });
     expect(await desktopStatus(app, dir, thread, 'one')).toMatchObject({ turnId: 'correct', latestReply: '选哪个划分？' });
@@ -156,4 +160,33 @@ it('排队消息遇到原轮状态不明时保留队列，确认空闲后才请�
       .toMatchObject({execution:'queued',anotherTurnRunning:false,wake:'openRequested'});
     expect(open).toHaveBeenCalledTimes(1);
   } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+it('桌面原始状态纠正独立连接的 interrupted，压缩期间不唤醒或误判空闲', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'agy-local-status-'));
+  const thread = randomUUID(), turnId = randomUUID(), app = new AppClient('fixture',dir,thread,false,true);
+  const open = vi.fn(async () => {});
+  let entry: Wire, queued = true;
+  vi.spyOn(app,'call').mockImplementation(async (method,p = {}) => {
+    if (method === 'thread/queue/add') {
+      entry = {id:randomUUID(),clientUserMessageId:p.clientUserMessageId};
+      return {queuedSubmission:entry};
+    }
+    if (method === 'thread/queue/list') return {data:queued ? [entry] : []};
+    expect(method).toBe('thread/turns/list');
+    return {data:[{id:turnId,status:'interrupted',completedAt:null,items:[{type:'userMessage',clientId:entry.clientUserMessageId}]}]};
+  });
+  const native = vi.spyOn(runtime,'localDesktopExecution').mockResolvedValue({execution:'compacting',statusSource:'desktopHistory+writerLock'});
+  try {
+    await deliverMessage(app,dir,thread,'phase','test');
+    expect(await followDelivery(app,dir,thread,'phase','auto',open,0)).toMatchObject({execution:'queued',anotherTurnRunning:true,
+      currentTurn:{turnId,execution:'compacting'}});
+    expect(open).not.toHaveBeenCalled();
+    queued = false;
+    expect(await desktopStatus(app,dir,thread,'phase')).toMatchObject({execution:'compacting',turnId});
+    native.mockResolvedValue({execution:'running'});
+    expect(await desktopStatus(app,dir,thread,'phase')).toMatchObject({execution:'running',turnId});
+    native.mockResolvedValue({execution:'interrupted'});
+    expect(await desktopStatus(app,dir,thread,'phase')).toMatchObject({execution:'interrupted',turnId});
+  } finally { native.mockRestore(); rmSync(dir,{recursive:true,force:true}); }
 });

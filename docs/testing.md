@@ -95,6 +95,10 @@ npm run compare -- <测试bridge.json> <模型> <effort>
 
 ## 桌面当前轮引导
 
+2026-12-11 补充桌面状态验收：注册的全局 MCP 对真实运行聊天返回 `running`（`desktopHistory+writerLock`），旧任务仍为 `completed`，并另报 `currentTurn`。通过官方 CLI `/hooks` 信任压缩事件后，在临时验收聊天运行 `/compact`，桥接观察到 `PreCompact` 并返回 `compacting`；约 56 秒后收到 `PostCompact`，轮次变为 `completed`。再次开始压缩并只中断该验收轮次后，原始记录和桥接均返回 `interrupted`，带有真实结束时间。未中断研究聊天。
+
+类型检查与 80 项自动测试覆盖真实终态、孤立的运行记录、正在压缩与历史压缩、不同轮次、压缩 hook 不消费引导、旧投递与新轮次并存、队列不误唤醒、未知数据库版本和锁检测不可用。Windows 实机完成上述验收；Unix 的 `lsof` 分支尚无实机验收。桌面历史库属于随 Codex 版本变化的本地格式，读取失败或版本不兼容时回退原生查询，不修改其数据库。
+
 2026-12-11 在原桌面聊天复现状态误报。同一轮的桌面状态为 active / inProgress，独立 App Server 返回 notLoaded / interrupted，completedAt 和 error 均为空。补充队列与引导回归测试，覆盖当前及旧轮次、压缩条目、查询失败、真实中断和自动唤醒。
 
 Windows 桌面验收中，临时聊天进入 180 秒的 `wait_for_experiment` 后，通过注册的全局桥接向同一轮投递随机校验词。发送端在约 2.2 秒内查到 `waitClaimed`，桌面在等待到期前返回 `steer` 并在原轮复述校验词。此用例没有打开目标聊天窗口或点击引导。
