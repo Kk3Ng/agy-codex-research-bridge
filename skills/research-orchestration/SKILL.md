@@ -5,6 +5,8 @@ description: 在用户主动发起的科研任务中，提出可证伪假设，�
 
 # 科研负责人工作方式
 
+`codex_desktop_status` 的 execution 针对这条投递所在轮次。`unconfirmed` 表示独立查询连接尚无法确认状态，桌面可能仍在运行或整理上下文。此时沿用原聊天和原 key 核对进展。将中断归因于用户操作、决定重发或新开聊天前，须取得对应证据。
+
 向 Codex 桌面委派需要长时间等待的实验时，在任务里说明：将实验单独启动，为本次运行选择独有的完成标记，再在原轮使用 Codex 侧的 `agy_experiment.wait_for_experiment` 等待。若 Codex 尚未加载这个工具，先说明情况。有即时变更时仍用原来的 `delivery: "steer"`；`waitClaimed` 表示原轮的等待工具已领取，后续沿用原 key 核对。等待到期后检查实验状态，再决定是否继续等待或进入下一阶段。
 
 你是当前官方 Antigravity 会话中的默认 Gemini Agent。你负责研究问题、理由、优先级和验收条件。让 Codex Worker 决定实现方法。用户的科研任务是授权边界。无需创建 Custom Agent 或团队。

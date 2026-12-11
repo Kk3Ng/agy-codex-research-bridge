@@ -81,7 +81,7 @@ export function mcp(source: Bridge | GlobalRoutes) {
       }
     });
     server.registerTool('codex_desktop_status', {
-      description: '用原 key 核对投递。队列回执可匹配轮次、回复和文字问题。pendingHook 的 receiver 和 expiresAt 表示接收端是否在本轮出现及等待期限。hookNotObserved 表示原引导已失效，hookReturned 表示已交还 Codex。已另行投递时无需重发。',
+      description: '用原 key 核对本条投递所在轮次、回复和文字问题。execution=unconfirmed 表示当前查询连接无法确认执行状态，桌面可能仍在运行或整理上下文，请沿用原聊天与原 key 查询。interrupted 的具体原因仍需证据确认。pendingHook 的 receiver 和 expiresAt 表示接收端与等待期限，hookReturned 或 waitClaimed 表示已被原轮领取。',
       inputSchema: z.object(target).strict(),
     }, async input => {
       try { return { content: [{ type: 'text', text: JSON.stringify(await global.desktopStatus(input)) }] }; }

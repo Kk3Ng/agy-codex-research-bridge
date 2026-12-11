@@ -95,6 +95,8 @@ npm run compare -- <测试bridge.json> <模型> <effort>
 
 ## 桌面当前轮引导
 
+2026-12-11 在原桌面聊天复现状态误报。同一轮的桌面状态为 active / inProgress，独立 App Server 返回 notLoaded / interrupted，completedAt 和 error 均为空。补充队列与引导回归测试，覆盖当前及旧轮次、压缩条目、查询失败、真实中断和自动唤醒。
+
 Windows 桌面验收中，临时聊天进入 180 秒的 `wait_for_experiment` 后，通过注册的全局桥接向同一轮投递随机校验词。发送端在约 2.2 秒内查到 `waitClaimed`，桌面在等待到期前返回 `steer` 并在原轮复述校验词。此用例没有打开目标聊天窗口或点击引导。
 
 Windows 实机验收使用独立的原生 App Server 连接验证了两种情况。持有轮次的连接接受 `turn/steer`，另一个连接访问同一活动轮次时返回 `thread not found`。跨进程的只读快照还可能把仍在执行的轮次显示为 `interrupted`，因此后台引导始终核对原始 turn ID。

@@ -90,3 +90,70 @@ it('并发投递、断线和丢失回执不会重复入队；明确拒绝后可�
     expect(await send('unsupported')).toMatchObject({ state: 'accepted', threadId: thread });
   } finally { release(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+it.each([
+  { name: '桌面持有的当前轮', owner: 'notLoaded', status: 'interrupted', end: null, expected: 'unconfirmed' },
+  { name: '压缩上下文期间的独立快照', owner: 'notLoaded', status: 'interrupted', end: null, compact: true, expected: 'unconfirmed' },
+  { name: '实时状态更新快于历史', owner: 'active', status: 'interrupted', end: null, expected: 'unconfirmed' },
+  { name: '旧页中未确认结束的轮次', owner: 'notLoaded', status: 'interrupted', end: null, older: true, expected: 'unconfirmed' },
+  { name: '状态补查失败', owner: 'error', status: 'interrupted', end: null, expected: 'unconfirmed' },
+  { name: '已记录结束时间的中断', owner: 'notLoaded', status: 'interrupted', end: 1800000000, expected: 'interrupted' },
+  { name: '带明确错误的中断', owner: 'notLoaded', status: 'interrupted', end: null, error: { message: 'aborted' }, expected: 'interrupted' },
+  { name: '当前连接确认空闲', owner: 'idle', status: 'interrupted', end: null, expected: 'interrupted' },
+  { name: '正在压缩的运行轮次', owner: 'active', status: 'inProgress', end: null, compact: true, expected: 'running' },
+  { name: '包含压缩历史的完成轮次', owner: 'notLoaded', status: 'completed', end: 1800000000, compact: true, expected: 'completed' },
+])('$name 的投递状态', async scenario => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'agy-status-'));
+  const thread = randomUUID(), turnId = randomUUID(), app = new AppClient('fixture', dir, thread, false, true);
+  let clientId: string;
+  const rpc = vi.spyOn(app, 'call').mockImplementation(async (method, p = {}) => {
+    if (method === 'thread/queue/add') {
+      clientId = p.clientUserMessageId;
+      return { queuedSubmission: { id: randomUUID(), clientUserMessageId: clientId } };
+    }
+    if (method === 'thread/queue/list') return { data: [] };
+    if (method === 'thread/read') {
+      if (scenario.owner === 'error') throw Error('connection lost');
+      return { thread: { id: thread, status: { type: scenario.owner } } };
+    }
+    expect(method).toBe('thread/turns/list');
+    const turn = { id: turnId, status: scenario.status, completedAt: scenario.end, error: scenario.error,
+      items: [{type:'userMessage',clientId}, {type:'agentMessage',text:'已收到任务'},
+        ...(scenario.compact ? [{type:'contextCompaction',id:'compact'}] : [])] };
+    return { data: [...(scenario.older ? [{id:randomUUID(),status:'inProgress',items:[]}] : []), turn] };
+  });
+  try {
+    await deliverMessage(app, dir, thread, 'check', 'test');
+    const result = await desktopStatus(app, dir, thread, 'check');
+    expect(result).toMatchObject({ execution: scenario.expected, turnId, latestReply: '已收到任务' });
+    if (scenario.expected === 'unconfirmed') expect(result).toHaveProperty('detail', expect.stringContaining('尚未确认'));
+    expect(rpc.mock.calls.every(([method]) => ['thread/queue/add','thread/queue/list','thread/turns/list','thread/read'].includes(method))).toBe(true);
+  } finally { rmSync(dir, {recursive:true,force:true}); }
+});
+
+it('排队消息遇到原轮状态不明时保留队列，确认空闲后才请求打开', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'agy-wake-state-'));
+  const thread = randomUUID(), app = new AppClient('fixture', dir, thread, false, true);
+  const open = vi.fn(async () => {});
+  let entry: Wire, completedAt: number | null = null;
+  vi.spyOn(app, 'call').mockImplementation(async (method, p = {}) => {
+    if (method === 'thread/queue/add') {
+      entry = {id:randomUUID(),clientUserMessageId:p.clientUserMessageId};
+      return {queuedSubmission:entry};
+    }
+    if (method === 'thread/queue/list') return {data:[entry]};
+    if (method === 'thread/turns/list') return {data:[{id:randomUUID(),status:'interrupted',completedAt,items:[]}]};
+    expect(method).toBe('thread/read');
+    return {thread:{id:thread,status:{type:'notLoaded'}}};
+  });
+  try {
+    await deliverMessage(app,dir,thread,'queued','next');
+    expect(await followDelivery(app,dir,thread,'queued','auto',open,0))
+      .toMatchObject({execution:'queued',anotherTurnRunning:null});
+    expect(open).not.toHaveBeenCalled();
+    completedAt = 1800000000;
+    expect(await followDelivery(app,dir,thread,'queued','auto',open,0))
+      .toMatchObject({execution:'queued',anotherTurnRunning:false,wake:'openRequested'});
+    expect(open).toHaveBeenCalledTimes(1);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});

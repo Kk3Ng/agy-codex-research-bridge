@@ -1,5 +1,7 @@
 # MCP 接口
 
+`codex_desktop_status` 返回本条投递对应轮次的状态。独立 App Server 将尚未确认结束的桌面轮次读作 `interrupted` 时，桥接会补查连接状态并返回 `execution: "unconfirmed"`，同时保留匹配的 turnId 和回复。明确的结束时间、错误或当前连接的空闲状态用于确认中断。上下文压缩条目本身仅作为历史内容。队列等待另一轮但运行状态不明时，`anotherTurnRunning` 为 null，`wake: "auto"` 会继续等可确认的空闲状态。
+
 Codex 桌面原轮可以调用 `agy_experiment.wait_for_experiment`。例如，单独启动实验，约定完成时创建本次运行专用的标记，然后等待：
 
 ```json

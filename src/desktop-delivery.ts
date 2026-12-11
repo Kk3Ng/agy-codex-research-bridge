@@ -131,9 +131,22 @@ export async function deliverSteer(app: AppClient, dir: string, threadId: string
 // 独立 App Server 会把另一个进程仍在执行的最新轮次投影成 interrupted。
 // 只能以该 ID 尝试原生引导或等待拥有者的同轮 hook，不能据此宣布已经中断。
 async function detachedSnapshot(app: AppClient, threadId: string, turn: Wire | undefined) {
-  if (turn?.status !== 'interrupted') return false;
+  if (turn?.status !== 'interrupted' || Number.isFinite(turn.completedAt) || turn.error != null) return false;
   const r = await app.call('thread/read', { threadId, includeTurns: false });
-  return r.thread?.id === threadId && r.thread.status?.type === 'notLoaded';
+  if (r.thread?.id !== threadId) throw Error('无法确认原聊天的实时状态');
+  return r.thread.status?.type !== 'idle';
+}
+
+async function desktopExecution(app: AppClient, threadId: string, turn: Wire | undefined):
+  Promise<{ execution: string; detail?: string }> {
+  if (!turn) return { execution: 'unconfirmed' };
+  if (turn.status === 'inProgress') return { execution: 'running' };
+  try {
+    if (!await detachedSnapshot(app, threadId, turn))
+      return { execution: turn.status ?? 'unconfirmed' };
+  } catch { /* 状态查询失败时保留投递记录，待下一次核对。 */ }
+  return { execution: 'unconfirmed',
+    detail: '独立查询连接尚未确认该轮结束，原聊天可能仍在运行或整理上下文。请沿用原 key 查询，并结合原聊天进展判断。' };
 }
 
 async function openChat(threadId: string) {
@@ -165,13 +178,13 @@ export async function desktopStatus(app: AppClient, stateDir: string, threadId: 
   if (steer && steer.state !== 'replacedByQueue') {
     const turns = await recentDesktopTurns(app, threadId, 8, steer.state === 'nativeUnconfirmed' ? 'full' : 'summary');
     const turn = turns.find(t => t.id === steer.turn);
-    const detached = turn === turns[0] && await detachedSnapshot(app, threadId, turn);
+    const progress = await desktopExecution(app, threadId, turn);
     let state = steer.state;
     if (state === 'nativeUnconfirmed' && turn?.items?.some((i: Wire) => i.type === 'userMessage' && i.clientId === row.message))
       state = 'nativeAccepted';
-    if (state === 'pendingHook' && turn && !detached && turn.status !== 'inProgress') state = 'turnEnded';
+    if (state === 'pendingHook' && ['completed','failed','interrupted'].includes(progress.execution)) state = 'turnEnded';
     return { threadId, key, delivery: 'steer', turnId: steer.turn, state, ...hookReceiptInfo({ ...steer, state }),
-      execution: detached ? 'unconfirmed' : turn?.status === 'inProgress' ? 'running' : (turn?.status ?? 'unconfirmed') };
+      ...progress };
   }
   const base = { threadId, key, queuedSubmissionId: row.receipt };
   let queued = false;
@@ -179,7 +192,12 @@ export async function desktopStatus(app: AppClient, stateDir: string, threadId: 
     if (entry.clientUserMessageId === row.message) { queued = true; break; }
   }
   const turns = await recentDesktopTurns(app, threadId, queued ? 1 : 8, queued ? 'summary' : 'full');
-  if (queued) return { ...base, execution: 'queued' as const, anotherTurnRunning: turns[0]?.status === 'inProgress' };
+  if (queued) {
+    const progress = await desktopExecution(app, threadId, turns[0]);
+    const anotherTurnRunning = turns[0] && progress.execution === 'unconfirmed' ? null : progress.execution === 'running';
+    return { ...base, execution: 'queued' as const, anotherTurnRunning,
+      ...(progress.detail ? { detail: progress.detail } : {}) };
+  }
   const turn = turns.find((t: Wire) => t.items?.some((i: Wire) =>
     i.type === 'userMessage' && (i.clientId === row.message || i.id === row.message)));
   if (!turn) return { ...base, execution: 'unconfirmed' as const };
@@ -188,7 +206,7 @@ export async function desktopStatus(app: AppClient, stateDir: string, threadId: 
   const questions = last?.questions?.map((q: Wire) => ({
     title: redact(q.title).slice(0, 1000), options: q.options?.map((o: string) => redact(o).slice(0, 500)),
   }));
-  return { ...base, execution: turn.status === 'inProgress' ? 'running' : turn.status, turnId: turn.id,
+  return { ...base, ...await desktopExecution(app, threadId, turn), turnId: turn.id,
     ...(last?.text ? { latestReply: redact(last.text).slice(-4000) } : {}), ...(questions?.length ? { questions } : {}) };
 }
 
@@ -212,7 +230,7 @@ export async function followDelivery(app: AppClient, stateDir: string, threadId:
   try {
     if (wake !== 'none') await delay(graceMs);
     const status = await desktopStatus(app, stateDir, threadId, key);
-    if (wake === 'none' || !('anotherTurnRunning' in status) || status.anotherTurnRunning) return status;
+    if (wake === 'none' || !('anotherTurnRunning' in status) || status.anotherTurnRunning !== false) return status;
     const db = openReceipts(stateDir);
     try {
       // 同一对话的并发请求共享一次唤醒；仍未执行时允许稍后再次打开。

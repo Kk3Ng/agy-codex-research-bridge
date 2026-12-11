@@ -16,10 +16,11 @@ it('原生优先，桌面独占时仅原轮 hook 领取；换轮、超时及并�
   writeFileSync(file, JSON.stringify({allowDesktopDelivery:true, allowBackgroundSteer:true}));
   const app = new AppClient('fixture', root, threadId, false, true);
   const turn: Wire = { id: turnId, status: 'inProgress', items: [] };
+  const newerTurns: Wire[] = [];
   let result: 'accept' | 'foreign' | 'lost' = 'accept', steerCalls = 0;
   vi.spyOn(app, 'call').mockImplementation(async (method, p = {}) => {
     expect(p.threadId).toBe(threadId);
-    if (method === 'thread/turns/list') return {data:[turn]};
+    if (method === 'thread/turns/list') return {data:[...newerTurns,turn]};
     if (method === 'thread/read') return {thread:{id:threadId,status:{type:'notLoaded'}}};
     expect(method).toBe('turn/steer');
     expect(p.expectedTurnId).toBe(turnId);
@@ -41,6 +42,9 @@ it('原生优先，桌面独占时仅原轮 hook 领取；换轮、超时及并�
     turn.status='interrupted'; result='foreign';
     expect((await send('background')).state).toBe('pendingHook');
     expect(await check('background')).toMatchObject({state:'pendingHook',execution:'unconfirmed'});
+    newerTurns.push({id:randomUUID(),status:'completed',items:[]});
+    expect(await check('background')).toMatchObject({state:'pendingHook',execution:'unconfirmed'});
+    newerTurns.length = 0;
     await serveSteerHook(file,{...event,session_id:randomUUID()},output);
     await serveSteerHook(file,{...event,turn_id:randomUUID()},output);
     expect(output).not.toHaveBeenCalled();
@@ -58,6 +62,8 @@ it('原生优先，桌面独占时仅原轮 hook 领取；换轮、超时及并�
     await serveSteerHook(file,event,output);
     expect(output).toHaveBeenCalledTimes(2);
     turn.status='completed';
+    expect((await send('late')).state).toBe('noActiveTurn');
+    turn.status='interrupted'; turn.completedAt=1800000000;
     expect((await send('late')).state).toBe('noActiveTurn');
     turn.id=randomUUID();turn.status='inProgress';
     expect((await send('late')).state).toBe('turnChanged');
